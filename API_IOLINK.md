@@ -1,12 +1,12 @@
 # IoLink and IoBatch API
 
-Use `mflashkv` for shared descriptors and `mflashkv::cuda` or `mflashkv::ascend` for the host API. Each request transfers one 4 KiB block. Host calls that return `int` report zero on success or a negative errno on failure.
+Use `mflashkv` for shared descriptors and `mflashkv::cuda`, `mflashkv::hip` or `mflashkv::ascend` for the host API. Each request transfers one 4 KiB block. Host calls that return `int` report zero on success or a negative errno on failure.
 
-| | CUDA | Ascend |
-|---|---|---|
-| Public header | [cuda.hpp](include/mflashkv/cuda.hpp) | [ascend.hpp](include/mflashkv/ascend.hpp) |
-| Link and stream | `mflashkv::cuda::IoLink` and `cudaStream_t` | `mflashkv::ascend::IoLink` and `aclrtStream` |
-| Read and write examples | [Read](examples/cuda/read.cc), [write](examples/cuda/write.cc), [setup](examples/cuda/common.hpp) | [Read](examples/ascend/read.cc), [write](examples/ascend/write.cc), [setup](examples/ascend/block_io.hpp) |
+| | CUDA | HIP | Ascend |
+|---|---|---|---|
+| Public header | [cuda.hpp](include/mflashkv/cuda.hpp) | [hip.hpp](include/mflashkv/hip.hpp) | [ascend.hpp](include/mflashkv/ascend.hpp) |
+| Link and stream | `mflashkv::cuda::IoLink` and `cudaStream_t` | `mflashkv::hip::IoLink` and `hipStream_t` | `mflashkv::ascend::IoLink` and `aclrtStream` |
+| Read and write examples | [Read](examples/cuda/read.cc), [write](examples/cuda/write.cc), [setup](examples/cuda/common.hpp) | [Read](examples/hip/read.cc), [write](examples/hip/write.cc), [setup](examples/hip/common.hpp) | [Read](examples/ascend/read.cc), [write](examples/ascend/write.cc), [setup](examples/ascend/block_io.hpp) |
 
 ## Requests, counts and graph replay
 
@@ -83,6 +83,21 @@ A host launch returning 0 means the kernel was enqueued. Check CUDA synchronizat
 - **RoCE:** call `close_context(&context)`. It isolates the context's NIC queue pairs, synchronizes the GPU and releases its links and buffer registrations. Success invalidates all link and buffer handles owned by that context.
 
 For mixed local and RoCE batches, perform both cleanup steps. After successful cleanup, free the caller-owned descriptors, metadata and payload allocations. Partial initialization can leave cleanup records, so use the corresponding close function even after a setup failure. If close fails, retain the affected memory and retry; `-EOWNERDEAD` requires exiting and restarting the process. Stop the SSD target separately with its STOP operation after all initiators have closed their links.
+
+## HIP
+
+`mflashkv::hip` mirrors the CUDA host API on `hipStream_t` and reaches the same verbs target. It drives the GPU-resident queue pair of ROCm/rocm-xio's rdma-ep, which sets these differences from CUDA:
+
+| | HIP behavior |
+|---|---|
+| Links per context | rocm-xio opens one protection domain and one RC queue pair per context. A context carries one link in its lifetime; a second `hip::prepare_link` returns `-EBUSY`. Open one context per link and register payload memory in the context of the link that uses it. |
+| Local address | `hip::create_context` takes the HCA name and an optional provider name. rocm-xio selects the RoCEv2 GID on port 1 and connects at the port's active MTU, so `hip::prepare_link` returns `-ENOTSUP` for a target whose path MTU limit is lower. |
+| NIC work | One block of 32 lanes serves each link and lane 0 posts one WQE per page. The kernels wait on the GPU for NIC completions, including during `hip::submit_batches`, which returns after the NVMe doorbell is posted. |
+| Read policy | `Fused` and `Pipelined` both read the CQ first and fetch pages for successful NVMe commands. |
+| Timeout | Each wave's NVMe completion deadline is enforced. rocm-xio waits for NIC completions without a deadline, so a NIC that stops completing blocks the kernel. |
+| Failures | rocm-xio aborts the process when it cannot open the RDMA device or connect the queue pair. `-EOWNERDEAD` is not used. |
+
+Graph capture is not exercised by the examples. Cleanup follows the CUDA rules: stop submissions, then `hip::close_context` isolates the queue pair, synchronizes the GPU and releases the link, the registrations and the rocm-xio backend.
 
 ## Ascend
 
