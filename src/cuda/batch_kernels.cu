@@ -85,7 +85,12 @@ __global__ void issue(const IoBatch* batches, Operation op) {
         return;
     }
 #endif
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
     issue_link<detail::post_local>(b, op);
+#else
+    (void)b;
+    (void)op;
+#endif
 }
 
 template <bool Pipelined>
@@ -99,6 +104,7 @@ __global__ void __launch_bounds__(detail::kFinishThreads) finish(const IoBatch* 
         return;
     }
 #endif
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
     auto& scratch = detail::local_read_scratch();
     detail::init_read_barriers(scratch);
     if (threadIdx.x >= 32) {
@@ -109,6 +115,10 @@ __global__ void __launch_bounds__(detail::kFinishThreads) finish(const IoBatch* 
     if (!threadIdx.x)
         scratch.count = 0;
     detail::read_barrier<1>();
+#else
+    (void)b;
+    (void)seen;
+#endif
 }
 
 int launch_status(cudaError_t e) {
@@ -142,18 +152,21 @@ int submit_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, Oper
 int finish_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, ReadPolicy policy) {
     if (!n)
         return 0;
-    if (!batches)
+    if (!batches || (policy != ReadPolicy::Fused && policy != ReadPolicy::Pipelined))
         return -EINVAL;
-    switch (policy) {
-    case ReadPolicy::Fused:
-        finish<false><<<n, detail::kFinishThreads, sizeof(detail::LocalReadScratch), stream>>>(batches);
-        break;
-    case ReadPolicy::Pipelined:
-        finish<true><<<n, detail::kFinishThreads, sizeof(detail::LocalReadScratch), stream>>>(batches);
-        break;
-    default:
-        return -EINVAL;
-    }
+    int dev = 0, major = 0;
+    if (auto e = cudaGetDevice(&dev); e != cudaSuccess)
+        return launch_status(e);
+    if (auto e = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev); e != cudaSuccess)
+        return launch_status(e);
+    // Pre-Hopper GPUs only support RoCE (1 warp, no LocalReadScratch), avoiding
+    // >64 KiB dynamic shared memory requirements on Turing and wasted warps on pre-Hopper.
+    const unsigned threads = major >= 9 ? detail::kFinishThreads : 32u;
+    const size_t smem = major >= 9 ? sizeof(detail::LocalReadScratch) : 0u;
+    if (policy == ReadPolicy::Fused)
+        finish<false><<<n, threads, smem, stream>>>(batches);
+    else
+        finish<true><<<n, threads, smem, stream>>>(batches);
     return launch_status(cudaGetLastError());
 }
 } // namespace mflashkv::cuda
