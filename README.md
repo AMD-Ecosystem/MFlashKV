@@ -43,7 +43,7 @@ Run `make` to list the available targets. Each initiator target builds its libra
 |---|---|---|
 | [CUDA PureLRU](#cuda-purelru) | C++17, CUDA Toolkit 12.2 or later, Hopper or newer GPU | `make -j lru-cuda` |
 | CUDA local | Linux x86-64, Hopper or newer GPU, C++17, CUDA Toolkit 12.2 or later, GPU access to the SSD doorbell | `make -j cuda-local DEPTH=256` |
-| CUDA with RoCE | Linux x86-64, Hopper or newer GPU, RoCEv2 NIC supported by DOCA GPUNetIO verbs, C++17, CUDA Toolkit 12.2 or later, DOCA 3.4, libibverbs and libmlx5 development files, and GPUDirect RDMA peer-memory support for GPU buffer registration | `make -j cuda DEPTH=256` |
+| CUDA with RoCE | Linux x86-64, Ampere or newer GPU, RoCEv2 NIC supported by DOCA GPUNetIO verbs, C++17, CUDA Toolkit 12.2 or later, DOCA 3.4, libibverbs and libmlx5 development files, and GPUDirect RDMA peer-memory support for GPU buffer registration | `make -j cuda DEPTH=256` |
 | HIP initiator | Linux x86-64, AMD GPU with ROCm and `hipcc`, C++17, a built [ROCm/rocm-xio](https://github.com/ROCm/rocm-xio) tree with the RDMA provider for the local RoCEv2 NIC, and DMA-BUF export of GPU memory for NIC registration | `make -j hip XIO=$ROCM_XIO DEPTH=256` |
 | Ascend initiator | Linux AArch64, Ascend 950 AIV, UDMA, CANN with Bisheng, matching ACLSHMEM source and library, HCCP headers, libRA and liburma | `make -j ascend` |
 | SSD target | Kernel build tree matching the running kernel, OFED for verbs or UBCORE for URMA (local uses the kernel headers) | `make target TRANSPORT=verbs` / `make target TRANSPORT=urma` / `make target TRANSPORT=local` |
@@ -72,7 +72,7 @@ Run commands from the repository root. Each example uses controller index 0, que
 
 The [read](examples/cuda/read.cc) and [write](examples/cuda/write.cc) examples run a CUDA Graph. The commands below use a remote verbs target. For an SSD on the GPU host, see [Local SSD](#local-ssd).
 
-1. On the initiator, build the examples. `ARCH` defaults to `sm_90`. The default architecture and `DEPTH=256` put `libmflashkv_cuda.a`, `read` and `write` in `build/cuda/sm_90/d256/`. A space-separated list builds native code for each architecture and PTX for the first. `DEPTH` selects the maximum queue depth (256, 512, 1024 or 2048, default 2048). Build callers with the same `MFLASHKV_IO_DEPTH`.
+1. On the initiator, build the examples. `ARCH` defaults to `sm_90`. The default architecture and `DEPTH=256` put `libmflashkv_cuda.a`, `read` and `write` in `build/cuda/sm_90/d256/`. For Ampere or Ada, set `ARCH` to match the GPU (e.g. `sm_80` for A100 or `sm_89` for L40S). A space-separated list builds native code for each architecture. PTX targets the first architecture, with a minimum of `compute_90` to retain local NVMe support on newer GPUs. `DEPTH` selects the maximum queue depth (256, 512, 1024 or 2048, default 2048). Build callers with the same `MFLASHKV_IO_DEPTH`.
 
    ```sh
    make -j cuda DEPTH=256

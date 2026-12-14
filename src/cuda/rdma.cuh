@@ -7,6 +7,14 @@
 #include <cerrno>
 
 namespace mflashkv::cuda::detail {
+__device__ constexpr uint32_t mcst_blocks() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 // IoLink stores native-order keys. DOCA may expect its caller to swap them.
 __device__ inline uint32_t doca_mkey(uint32_t key) {
 #if DOCA_GPUNETIO_VERBS_MKEY_SWAPPED == 1
@@ -14,6 +22,14 @@ __device__ inline uint32_t doca_mkey(uint32_t key) {
 #else
     return key;
 #endif
+}
+// On pre-Hopper, the trailing DUMP signals completion for the entire read chain.
+__device__ inline doca_gpu_dev_verbs_wqe_ctrl_flags wqe_flags(bool write, bool signal, bool fence) {
+    const bool notify = signal && (write || mcst_blocks() == 0);
+    const auto completion =
+        notify ? DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_UPDATE : DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_ERROR_UPDATE;
+    return static_cast<doca_gpu_dev_verbs_wqe_ctrl_flags>(
+        completion | (fence ? DOCA_GPUNETIO_MLX5_WQE_CTRL_FENCE : 0));
 }
 // Writes one WQE at SQ entry `pi`; the caller accounts stats.rdma_ops and
 // submits. signal=false posts an unsignaled WQE (a CQE is generated only on
@@ -23,10 +39,7 @@ __device__ inline void prepare(DeviceLink* q, uint64_t pi, bool write, mflashkv_
                                bool fence = false) {
     auto* n = &q->remote.connection->nic;
     auto* w = doca_gpu_dev_verbs_get_wqe_ptr(n, pi);
-    const auto completion =
-        signal ? DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_UPDATE : DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_ERROR_UPDATE;
-    const auto flags = static_cast<doca_gpu_dev_verbs_wqe_ctrl_flags>(
-        completion | (fence ? DOCA_GPUNETIO_MLX5_WQE_CTRL_FENCE : 0));
+    const auto flags = wqe_flags(write, signal, fence);
     const auto rkey = doca_mkey(r.rkey), lkey = doca_mkey(key);
     if (write)
         doca_gpu_dev_verbs_wqe_prepare_write(n, w, pi, MLX5_OPCODE_RDMA_WRITE, flags, 0, r.addr + off, rkey,
@@ -58,11 +71,8 @@ __device__ inline void ring(DeviceLink* q, const Lanes& L) {
         submit_wqes(q, q->state.nic.sq_reclaim_index + q->state.nic.sq_pending_blocks);
     sync(L);
 }
-// Pre-Hopper GPUs cannot flush GPUDirect RDMA writes to the owner, so a CQE may
-// arrive before the read data is visible to the kernel. A Dump WQE posted after
-// the reads makes the NIC order them: its CQE implies the data is present (DOCA
-// GPUNetIO MCST). The dump address is GPU memory so that the NIC read orders the
-// writes which landed there. One WQEBB, always signaled: it retires the chain.
+// Reading one byte of GPU memory orders the NIC's previous writes to the GPU
+// before it posts the DUMP completion (DOCA GPUNetIO software MCST).
 __device__ inline void enqueue_mcst_dump(DeviceLink* q, const Lanes& L) {
     if (L.rank == 0) {
         auto* n = &q->remote.connection->nic;
@@ -94,10 +104,7 @@ __device__ inline uint32_t prepare_sgl(const Lanes& L, DeviceLink* q, uint64_t p
                 (uint32_t(uint16_t(pi)) << DOCA_GPUNETIO_VERBS_WQE_IDX_SHIFT) |
                 (write ? uint32_t(MLX5_OPCODE_RDMA_WRITE) : uint32_t(DOCA_GPUNETIO_MLX5_OPCODE_RDMA_READ)));
             cseg.qpn_ds = doca_gpu_dev_verbs_bswap32(__ldg(&nic->sq_num_shift8) | ds);
-            cseg.fm_ce_se =
-                signal ? DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_UPDATE : DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_ERROR_UPDATE;
-            if (fence)
-                cseg.fm_ce_se |= DOCA_GPUNETIO_MLX5_WQE_CTRL_FENCE;
+            cseg.fm_ce_se = wqe_flags(write, signal, fence);
             memcpy(seg, &cseg, 16);
         } else if (s == 1) {
             mlx5_wqe_raddr_seg rseg{};
@@ -119,11 +126,9 @@ __device__ inline uint32_t prepare_sgl(const Lanes& L, DeviceLink* q, uint64_t p
         q->statistics.rdma_ops++;
     return (ds + 3) / 4;
 }
-// One CQE at DOCA's own consumer index. Before Hopper, DOCA also requires the
-// CQE's WQE counter to equal that index, which an unsignaled WQE batched
-// before a signaled one does not meet, so the chain is never retired. There
-// only the owner bit is checked; this assumes the non-collapsed 64B CQ with
-// cqe_rsvd == 0 configured in host.cc.
+// Before Hopper, DOCA compares the WQE counter with the CQ consumer index.
+// Selective signaling makes them diverge. Poll the owner bit on our dedicated
+// host-mapped 64-byte CQ instead.
 __device__ inline int poll_one_cq(struct doca_gpu_dev_verbs_cq* cq) {
     const uint64_t cons_index = cq->cqe_ci;
 #if __CUDA_ARCH__ >= 900
@@ -170,6 +175,23 @@ __device__ inline int poll_send_cq(DeviceLink* q, const Lanes& L, uint32_t wqes 
     }
     return bcast(L, rc);
 }
+__device__ inline bool await_nic(DeviceLink* q, const Lanes& L, uint64_t deadline) {
+    int rc;
+    do {
+        if (bcast(L, now_ns()) > deadline)
+            return false;
+        rc = poll_send_cq(q, L);
+    } while (rc == EBUSY);
+    return rc == 0;
+}
+
+__device__ inline bool complete_reads(DeviceLink* q, const Lanes& L, uint64_t deadline) {
+    if constexpr (mcst_blocks())
+        enqueue_mcst_dump(q, L);
+    ring(q, L);
+    return await_nic(q, L, deadline);
+}
+
 // Queue SQ publication without waiting on the GPU. Ordered target MRs and
 // their peer-DMA visibility contract are still required: the small Read is
 // the PCIe ordering round trip, and the fenced doorbell waits for it on NIC.
