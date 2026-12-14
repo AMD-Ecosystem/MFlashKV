@@ -98,7 +98,7 @@ __device__ inline bool fetch_ready(DeviceLink* q, const Lanes& L, const SubmitSt
             q->state.nic.sq_pending_blocks += used;
             q->statistics.data_reads += pages;
         }
-        if (!complete_reads(q, L, wave.deadline_ns))
+        if (!complete_reads(q, L, wave))
             return false;
         for (uint32_t j = begin + L.rank; j < i; j += L.size)
             if (ready(seen, results, j))
@@ -148,7 +148,7 @@ __device__ inline WaveResult finish_roce(DeviceLink* q, const Lanes& L, const Su
         }
         if (!L.rank)
             ++q->statistics.cq_reads;
-        if (!complete_reads(q, L, wave.deadline_ns) ||
+        if (!complete_reads(q, L, wave) ||
             !consume_cq(q, L, wave, seen, results, completed, errors, [&](uint32_t pos) {
                 const auto* entry = q->local.storage->nvme_cq_snapshot + pos;
                 return reinterpret_cast<const volatile uint64_t*>(entry)[1];

@@ -28,8 +28,10 @@ __device__ inline doca_gpu_dev_verbs_wqe_ctrl_flags wqe_flags(bool write, bool s
     const bool notify = signal && (write || mcst_blocks() == 0);
     const auto completion =
         notify ? DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_UPDATE : DOCA_GPUNETIO_MLX5_WQE_CTRL_CQ_ERROR_UPDATE;
-    return static_cast<doca_gpu_dev_verbs_wqe_ctrl_flags>(
-        completion | (fence ? DOCA_GPUNETIO_MLX5_WQE_CTRL_FENCE : 0));
+    uint8_t flags = completion;
+    if (fence)
+        flags |= DOCA_GPUNETIO_MLX5_WQE_CTRL_FENCE;
+    return static_cast<doca_gpu_dev_verbs_wqe_ctrl_flags>(flags);
 }
 // Writes one WQE at SQ entry `pi`; the caller accounts stats.rdma_ops and
 // submits. signal=false posts an unsignaled WQE (a CQE is generated only on
@@ -185,11 +187,11 @@ __device__ inline bool await_nic(DeviceLink* q, const Lanes& L, uint64_t deadlin
     return rc == 0;
 }
 
-__device__ inline bool complete_reads(DeviceLink* q, const Lanes& L, uint64_t deadline) {
+__device__ inline bool complete_reads(DeviceLink* q, const Lanes& L, const SubmitState& wave) {
     if constexpr (mcst_blocks())
         enqueue_mcst_dump(q, L);
     ring(q, L);
-    return await_nic(q, L, deadline);
+    return await_nic(q, L, wave.deadline_ns);
 }
 
 // Queue SQ publication without waiting on the GPU. Ordered target MRs and
