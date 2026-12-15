@@ -85,18 +85,6 @@ template <unsigned Id> __device__ inline void read_barrier() {
     asm volatile("barrier.sync %0, %1;" :: "n"(Id), "n"(kFinishThreads) : "memory");
 }
 
-// Pre-Hopper reads reused staging slots directly through registers.
-__device__ inline void copy_page_cv(const Lanes& lanes, uint8_t* dst, const uint8_t* src) {
-    if ((uintptr_t(dst) & (alignof(uint4) - 1)) == 0) {
-#pragma unroll 4
-        for (uint32_t i = lanes.rank; i < kBlockBytes / sizeof(uint4); i += 32)
-            reinterpret_cast<uint4*>(dst)[i] = __ldcv(reinterpret_cast<const uint4*>(src) + i);
-    } else {
-        for (uint32_t i = lanes.rank; i < kBlockBytes; i += 32)
-            dst[i] = __ldcv(src + i);
-    }
-}
-
 template <bool Pipelined>
 __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadScratch& scratch,
                                   const uint32_t* seen) {
@@ -109,16 +97,16 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
         if (skip_completed && (seen[i / 32] & (1u << (i % 32))))
             continue;
         const uint32_t slot = Pipelined && !pending ? scratch.slots[i] : i;
-        if constexpr (pre_hopper()) {
-            if (pending && pending[slot].code != IoCode::Pending)
-                continue;
-            copy_page_cv(lanes, scratch.requests[slot].address, slot_address(q, slot));
-            sync(lanes);
-            if (pending && !lanes.rank)
-                pending[slot] = {IoCode::Success};
+        if (pending && pending[slot].code != IoCode::Pending)
             continue;
-        }
-        if (!lanes.rank) {
+        if constexpr (pre_hopper()) {
+            const auto* src = slot_address(q, slot);
+#pragma unroll
+            for (uint32_t off = lanes.rank * 16; off < kBlockBytes; off += 32 * 16)
+                asm volatile("cp.async.cg.shared.global [%0], [%1], 16;"
+                             :: "r"(page + off), "l"(src + off) : "memory");
+            asm volatile("cp.async.wait_all;" ::: "memory");
+        } else if (!lanes.rank) {
             uint64_t token;
             asm volatile("fence.proxy.async;\n\t"
                          "mbarrier.arrive.expect_tx.shared::cta.b64 %0, [%1], %2;\n\t"
@@ -141,6 +129,8 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
         sync(lanes);
         copy_page(lanes, scratch.requests[slot].address, scratch.pages[warp]);
         sync(lanes);
+        if (pending && !lanes.rank)
+            pending[slot] = {IoCode::Success};
     }
 }
 
