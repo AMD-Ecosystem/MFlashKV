@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help cuda cuda-local lru-cuda ascend ascend950 all examples target target-hbm clean
+.PHONY: help cuda cuda-local lru-cuda ascend ascend950 hip all examples target target-hbm clean
 
 help:
 	@echo "make cuda                      Build the CUDA library and read/write examples"
@@ -7,11 +7,12 @@ help:
 	@echo "make lru-cuda                  Build the standalone CUDA PureLRU library"
 	@echo "make target TRANSPORT=local    Build the CUDA SSD target without RDMA dependencies"
 	@echo "make ascend                    Build the Ascend library and read/write examples"
-	@echo "make target TRANSPORT=verbs    Build the CUDA SSD target with local and RoCE access"
+	@echo "make hip XIO=ROCM_XIO_TREE     Build the AMD HIP library and read/write examples"
+	@echo "make target TRANSPORT=verbs    Build the CUDA and HIP SSD target with local and RoCE access"
 	@echo "make target TRANSPORT=urma     Build the SSD target for Ascend"
 	@echo "make target-hbm                Build the CUDA HBM target and owner"
 
-cuda ascend:
+cuda ascend hip:
 	$(MAKE) -C src/$@ $(if $(BUILD),BUILD="$(abspath $(BUILD))")
 
 cuda-local:
@@ -23,7 +24,7 @@ lru-cuda:
 ascend950: ascend
 
 all examples:
-	@echo "Choose a backend with 'make cuda' or 'make ascend'." >&2
+	@echo "Choose a backend with 'make cuda', 'make ascend' or 'make hip'." >&2
 	@exit 2
 
 target:
