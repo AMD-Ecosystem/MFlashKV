@@ -10,7 +10,16 @@ struct LocalReadScratch {
     uint64_t barriers[kLocalReadWarps];
     uint32_t slots[32], count, completed;
     const IoRequest* requests;
+    IoStatus* pending; // Only set for the copy after the HBM ordering read.
 };
+
+__device__ constexpr bool pre_hopper() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+    return true;
+#else
+    return false;
+#endif
+}
 
 __device__ inline uint8_t* slot_address(const DeviceLink* q, uint32_t slot) {
     return reinterpret_cast<uint8_t*>(q->remote.memory.data.addr) + slot * kBlockBytes;
@@ -57,14 +66,13 @@ __device__ inline bool post_local(DeviceLink* q, const Lanes& lanes, Operation o
     return true;
 }
 
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 __device__ inline LocalReadScratch& local_read_scratch() {
     extern __shared__ LocalReadScratch scratch[];
     return scratch[0];
 }
 
 __device__ inline void init_read_barriers(LocalReadScratch& scratch) {
-    if (threadIdx.x < kLocalReadWarps) {
+    if (!pre_hopper() && threadIdx.x < kLocalReadWarps) {
         const uint32_t barrier = __cvta_generic_to_shared(&scratch.barriers[threadIdx.x]);
         asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;\n\tfence.proxy.async.shared::cta;"
                      :: "r"(barrier) : "memory");
@@ -77,17 +85,39 @@ template <unsigned Id> __device__ inline void read_barrier() {
     asm volatile("barrier.sync %0, %1;" :: "n"(Id), "n"(kFinishThreads) : "memory");
 }
 
+// Pre-Hopper reads reused staging slots directly through registers.
+__device__ inline void copy_page_cv(const Lanes& lanes, uint8_t* dst, const uint8_t* src) {
+    if ((uintptr_t(dst) & (alignof(uint4) - 1)) == 0) {
+#pragma unroll 4
+        for (uint32_t i = lanes.rank; i < kBlockBytes / sizeof(uint4); i += 32)
+            reinterpret_cast<uint4*>(dst)[i] = __ldcv(reinterpret_cast<const uint4*>(src) + i);
+    } else {
+        for (uint32_t i = lanes.rank; i < kBlockBytes; i += 32)
+            dst[i] = __ldcv(src + i);
+    }
+}
+
 template <bool Pipelined>
 __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadScratch& scratch,
                                   const uint32_t* seen) {
     const unsigned warp = threadIdx.x / 32;
     const uint32_t page = __cvta_generic_to_shared(scratch.pages[warp]);
     const uint32_t barrier = __cvta_generic_to_shared(&scratch.barriers[warp]);
-    const bool skip_completed = !Pipelined && scratch.completed != 0;
+    IoStatus* pending = pre_hopper() ? scratch.pending : nullptr;
+    const bool skip_completed = !Pipelined && !pending && scratch.completed != 0;
     for (unsigned i = warp; i < scratch.count; i += kLocalReadWarps) {
         if (skip_completed && (seen[i / 32] & (1u << (i % 32))))
             continue;
-        const uint32_t slot = Pipelined ? scratch.slots[i] : i;
+        const uint32_t slot = Pipelined && !pending ? scratch.slots[i] : i;
+        if constexpr (pre_hopper()) {
+            if (pending && pending[slot].code != IoCode::Pending)
+                continue;
+            copy_page_cv(lanes, scratch.requests[slot].address, slot_address(q, slot));
+            sync(lanes);
+            if (pending && !lanes.rank)
+                pending[slot] = {IoCode::Success};
+            continue;
+        }
         if (!lanes.rank) {
             uint64_t token;
             asm volatile("fence.proxy.async;\n\t"
@@ -129,11 +159,13 @@ __device__ inline void local_read_worker(DeviceLink* q, LocalReadScratch& scratc
 template <bool Pipelined>
 __device__ inline void dispatch_slots(DeviceLink* q, const Lanes& lanes, LocalReadScratch& scratch,
                                       const IoRequest* req, unsigned count, const uint32_t* seen = nullptr,
-                                      unsigned completed = 0) {
+                                      unsigned completed = 0, IoStatus* pending = nullptr) {
     if (!lanes.rank) {
         scratch.count = count;
         scratch.completed = completed;
         scratch.requests = req;
+        if constexpr (pre_hopper())
+            scratch.pending = pending;
         q->statistics.data_reads += count - completed;
     }
     read_barrier<1>();
@@ -141,11 +173,62 @@ __device__ inline void dispatch_slots(DeviceLink* q, const Lanes& lanes, LocalRe
     read_barrier<2>();
 }
 
+__device__ inline uint64_t acquire_cqe_word(const nvme::Completion* cqe) {
+    uint64_t entry;
+    asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
+                 : "=l"(entry)
+                 : "l"(reinterpret_cast<const uint64_t*>(cqe) + 1)
+                 : "memory");
+    return entry;
+}
+
+// After all data CQEs, make the SSD fetch another SQE through GPU BAR1.
+// Re-read one LBA from a successful request into the unused last staging slot.
+// Only the queue owner executes this round trip.
+__device__ inline bool fence_hbm_reads(DeviceLink* q, const SubmitState& wave, const IoRequest* req,
+                                       const IoStatus* results) {
+    auto& state = q->state.nvme;
+    const auto& nv = q->remote.nvme;
+    const auto& mem = q->remote.memory;
+    if (wave.count == nv.depth - 1) {
+        nvme_doorbell(mem.cqdb.addr, state.cq_head);
+        ++q->statistics.cq_doorbells;
+    }
+    uint32_t i = 0;
+    while (results[i].code != IoCode::Pending)
+        ++i;
+    const uint64_t lba = (nv.first_block + req[i].block_id) * (kBlockBytes / nv.lba_bytes);
+    const uint16_t cid = state.next_cid;
+    nvme::Command cmd{};
+    nvme::fill_rw(cmd, nvme::kRead, cid, nv.nsid, mem.data_dma[nv.depth - 1], lba, 1);
+    reinterpret_cast<nvme::Command*>(mem.sq.addr)[state.sq_tail] = cmd;
+    state.next_cid = nvme::advance_cid(cid, 1);
+    state.sq_tail = nvme::ring_advance(state.sq_tail, 1, nv.depth);
+    nvme_doorbell(mem.sqdb.addr, state.sq_tail);
+    ++q->statistics.sq_doorbells;
+    ++q->statistics.nvme_submitted;
+
+    const auto* cq = reinterpret_cast<const nvme::Completion*>(mem.cq.addr);
+    while (now_ns() <= wave.deadline_ns) {
+        ++q->statistics.cq_reads;
+        const uint64_t entry = acquire_cqe_word(cq + state.cq_head);
+        const uint32_t status = entry >> 48;
+        if ((status & 1u) != state.cq_phase)
+            continue;
+        state.cq_head = nvme::ring_advance(state.cq_head, 1, nv.depth);
+        state.cq_phase ^= (state.cq_head == 0);
+        return uint16_t(entry >> 16) == nv.qid && uint16_t(entry >> 32) == cid && !(status >> 1);
+    }
+    return false;
+}
+
 template <bool Pipelined>
 __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, const SubmitState& wave,
                                           const IoRequest* req, IoStatus* results, uint32_t* seen) {
     LocalReadScratch& scratch = local_read_scratch();
     const bool read = wave.op == Operation::Read;
+    const bool deferred = pre_hopper() && read && q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM;
+    const bool fused = !Pipelined && read && !deferred;
     const auto* cq = reinterpret_cast<const nvme::Completion*>(q->remote.memory.cq.addr);
     __shared__ uint64_t snapshot[kQueueDepth]; // Fused uses the status/CID half of each CQE.
     for (uint32_t i = lanes.rank; i < (wave.count + 31) / 32; i += lanes.size)
@@ -159,22 +242,18 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
         if (!lanes.rank)
             ++q->statistics.cq_reads;
         auto acquire_cqe = [&](uint32_t pos) {
-            const auto* cqe = cq + nvme::ring_advance(head, pos, q->remote.nvme.depth);
-            uint64_t entry;
-            asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
-                         : "=l"(entry)
-                         : "l"(reinterpret_cast<const uint64_t*>(cqe) + 1)
-                         : "memory");
-            return entry;
+            return acquire_cqe_word(cq + nvme::ring_advance(head, pos, q->remote.nvme.depth));
         };
-        if (!Pipelined && read) {
+        if (fused) {
             // Copy the slots still pending from the previous snapshot before consuming this one.
             for (uint32_t i = lanes.rank; i < wave.count - completed; i += lanes.size)
                 snapshot[i] = acquire_cqe(i);
             dispatch_slots<false>(q, lanes, scratch, req, wave.count, seen, completed);
         }
-        auto load = [&](uint32_t pos) { return !Pipelined && read ? snapshot[pos] : acquire_cqe(pos); };
+        auto load = [&](uint32_t pos) { return fused ? snapshot[pos] : acquire_cqe(pos); };
         auto complete = [&](uint32_t slot, bool success) {
+            if (deferred)
+                return;
             if (Pipelined && read) {
                 const unsigned ready = __ballot_sync(lanes.mask, success);
                 if (ready) {
@@ -189,6 +268,14 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
         if (!consume_cq(q, lanes, wave, seen, results, completed, errors, load, complete))
             return WaveResult::TransportError;
     }
+    if (deferred && errors < wave.count) {
+        int ok = 0;
+        if (!lanes.rank)
+            ok = fence_hbm_reads(q, wave, req, results);
+        if (!bcast(lanes, ok))
+            return WaveResult::TransportError;
+        dispatch_slots<Pipelined>(q, lanes, scratch, req, wave.count, seen, errors, results);
+    }
     if (!lanes.rank) {
         nvme_doorbell(q->remote.memory.cqdb.addr, q->state.nvme.cq_head);
         ++q->statistics.cq_doorbells;
@@ -196,9 +283,4 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
     sync(lanes);
     return errors ? WaveResult::NvmeError : WaveResult::Success;
 }
-#endif
 } // namespace mflashkv::cuda::detail
-
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
-#include "local_nvme_mcst.cuh"
-#endif
