@@ -76,7 +76,7 @@ Run commands from the repository root. Each example uses controller index 0, que
 
 The [read](examples/cuda/read.cc) and [write](examples/cuda/write.cc) examples run a CUDA Graph. The commands below use a remote verbs target. For an SSD on the GPU host, see [Local SSD](#local-ssd).
 
-1. On the initiator, build the examples. `ARCH` defaults to `sm_90`. The default architecture and `DEPTH=256` put `libmflashkv_cuda.a`, `read` and `write` in `build/cuda/sm_90/d256/`. For Ampere or Ada, set `ARCH` to match the GPU (e.g. `sm_80` for A100 or `sm_89` for L40S). A space-separated list builds native code for each architecture. PTX targets the first architecture, with a minimum of `compute_90` to retain local NVMe support on newer GPUs. `DEPTH` selects the maximum queue depth (256, 512, 1024 or 2048, default 2048). Build callers with the same `MFLASHKV_IO_DEPTH`.
+1. On the initiator, build the examples. `ARCH` defaults to `sm_90`. The default architecture and `DEPTH=256` put `libmflashkv_cuda.a`, `read` and `write` in `build/cuda/sm_90/d256/`. For Ampere or Ada, set `ARCH` to match the GPU (e.g. `sm_80` for A100 or `sm_89` for L40S). For a space-separated list of architectures, the build generates native code for each and joins their names with `+` in the output path. PTX targets the first architecture, with a minimum of `compute_90` to preserve TMA and native DMA write ordering on Hopper and newer GPUs. `DEPTH` selects the maximum queue depth (256, 512, 1024 or 2048, default 2048). Build callers with the same `MFLASHKV_IO_DEPTH`.
 
    ```sh
    ARCH=sm_90  # sm_80 for A100, sm_89 for L40S
