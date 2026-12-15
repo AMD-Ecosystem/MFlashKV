@@ -38,7 +38,7 @@ HOST_LIBS := $(XIO_LIB) $(XIO_LIBS)
 OBJECTS += $(BUILD)/host.o
 endif
 
-EXAMPLES := $(addprefix $(BUILD)/,read write)
+EXAMPLES := $(addprefix $(BUILD)/,read write local_latency)
 
 .PHONY: all
 all: $(BUILD)/libmflashkv_hip.a $(EXAMPLES)
