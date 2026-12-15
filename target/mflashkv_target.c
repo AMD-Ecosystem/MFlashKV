@@ -44,10 +44,10 @@ module_param_array(serials,charp,&nserials,0400);
 /* PCI vendors the target may take over. bdfs and serials still select each
  * controller; this list only bounds which vendors are accepted. */
 #define KT_MAX_VENDORS 16
-static unsigned int vendor_ids[KT_MAX_VENDORS]={0x1e3b,0x144d,PCI_VENDOR_ID_HUAWEI};
-static unsigned int nvendor_ids=3;
+static unsigned int vendor_ids[KT_MAX_VENDORS]={0x1e3b,0x144d,PCI_VENDOR_ID_HUAWEI,0x1cc4};
+static unsigned int nvendor_ids=4;
 module_param_array(vendor_ids,uint,&nvendor_ids,0400);
-MODULE_PARM_DESC(vendor_ids,"Accepted NVMe PCI vendor IDs (up to 16), replacing the default 0x1e3b,0x144d,0x19e5");
+MODULE_PARM_DESC(vendor_ids,"Accepted NVMe PCI vendor IDs (up to 16), replacing the default 0x1e3b,0x144d,0x19e5,0x1cc4");
 static bool vendor_allowed(unsigned short vendor)
 {
     unsigned int i;
