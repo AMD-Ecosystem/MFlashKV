@@ -53,6 +53,7 @@ Run `make` to list the available targets. Each initiator target builds its libra
 | Ascend initiator | Linux AArch64, Ascend 950 AIV, UDMA, CANN with Bisheng, matching ACLSHMEM source and library, HCCP headers, libRA and liburma | `make -j ascend` |
 | SSD target | Kernel build tree matching the running kernel. For verbs, use OFED headers (default) or pass `OFED=` to use the kernel's RDMA headers. URMA requires UBCORE. | `make target TRANSPORT=verbs` / `make target TRANSPORT=urma` / `make target TRANSPORT=local` |
 | CUDA HBM target | Verbs or local target requirements plus the CUDA Toolkit | `make target-hbm` |
+| HIP HBM target | Verbs or local target requirements plus ROCm and `hipcc` | `make target-hbm-hip` |
 
 ## CUDA PureLRU
 
@@ -134,6 +135,8 @@ ARCH=gfx950  # the GPU's offload architecture
 make -j hip-local ARCH="$ARCH" DEPTH=256
 sudo "build/hip-local/$ARCH/d256/read" --local "$GPU" 0 1 "$BLOCK" output.bin
 ```
+
+For GPU HBM on an AMD GPU, build with `make target-hbm-hip TRANSPORT=local`, load with `hbm=1`, then run `target/target_hbm_hip "$GPU" 0 1` and wait for `HBM READY`.
 
 ### HIP
 

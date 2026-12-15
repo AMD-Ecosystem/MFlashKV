@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help cuda cuda-local lru-cuda musa ascend ascend950 hip hip-local all examples target target-hbm clean
+.PHONY: help cuda cuda-local lru-cuda musa ascend ascend950 hip hip-local all examples target target-hbm target-hbm-hip clean
 
 help:
 	@echo "make cuda                      Build the CUDA library and read/write examples"
@@ -13,6 +13,7 @@ help:
 	@echo "make target TRANSPORT=verbs    Build the CUDA, HIP and MUSA SSD target with local and RoCE access"
 	@echo "make target TRANSPORT=urma     Build the SSD target for Ascend"
 	@echo "make target-hbm                Build the CUDA HBM target and owner"
+	@echo "make target-hbm-hip            Build the HIP HBM target and owner"
 
 cuda musa ascend hip:
 	$(MAKE) -C src/$@ $(if $(BUILD),BUILD="$(abspath $(BUILD))")
@@ -36,5 +37,7 @@ target:
 	$(MAKE) -C target
 target-hbm:
 	$(MAKE) -C target hbm
+target-hbm-hip:
+	$(MAKE) -C target hbm-hip
 clean:
 	rm -rf build

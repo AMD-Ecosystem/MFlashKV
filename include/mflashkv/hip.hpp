@@ -70,8 +70,11 @@ struct IoBuffer {
 [[nodiscard]] int register_buffer(IoContext*, void* gpu_address, size_t bytes, IoBuffer*);
 [[nodiscard]] int unregister_buffer(IoBuffer*);
 [[nodiscard]] int prepare_link(IoContext*, const LinkOptions&, IoLink*, mflashkv_endpoint* local_peer);
-// Claim a local target queue with DRAM staging. Local requests use an
-// application GPU address and lkey = 0; no context or registration is needed.
+// Claim a local target queue. Local requests use an application GPU address
+// and lkey = 0; no context or registration is needed. The target chooses the
+// staging memory. With hbm=1 the queue and its slots are GPU memory that an
+// owner process (target/target_hbm_hip) allocated on this GPU; the link opens
+// it through HIP IPC.
 [[nodiscard]] int open_local_link(const LocalLinkOptions&, IoLink*);
 // Call only after the target has acknowledged peer connection.
 [[nodiscard]] int activate_link(IoLink*);

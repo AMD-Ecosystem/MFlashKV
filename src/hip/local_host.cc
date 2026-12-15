@@ -26,6 +26,7 @@ struct LocalResources {
     int target_fd = -1;
     LinkLifecycle lifecycle = LinkLifecycle::Empty;
     DeviceLink* device = nullptr;
+    void* hbm = nullptr; // the owner's queue and slot allocation, opened through HIP IPC
     std::vector<Mapping> mappings;
 };
 LocalResources* local(const IoLink* link) {
@@ -57,8 +58,7 @@ int import_geometry(LinkRemoteDevice& remote, const mflashkv_endpoint& e, uint32
         e.buffer_slots != e.depth ||
         (e.lba_bytes != 512 && e.lba_bytes != 1024 && e.lba_bytes != 2048 && e.lba_bytes != 4096))
         return -EINVAL;
-    // GPU-memory staging is shared through CUDA IPC, which has no HIP counterpart here.
-    if (e.buffer_kind != MFLASHKV_BUFFER_DRAM)
+    if (e.buffer_kind != MFLASHKV_BUFFER_DRAM && e.buffer_kind != MFLASHKV_BUFFER_HBM)
         return -ENOTSUP;
     const uint64_t total = e.ns_blocks / (kBlockBytes / e.lba_bytes);
     if (first >= total || count > total - first)
@@ -94,6 +94,11 @@ int close_local_link(IoLink* link) {
             return rc;
         r->device = nullptr;
         link->device = nullptr;
+    }
+    if (r->hbm) {
+        if (int rc = hip_failure(hipIpcCloseMemHandle(r->hbm)))
+            return rc;
+        r->hbm = nullptr;
     }
     while (!r->mappings.empty()) {
         auto& m = r->mappings.back();
@@ -156,6 +161,7 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
         claim = std::make_unique<mflashkv_local_claim>();
         initial = std::make_unique<DeviceLink>();
         // The doorbell, queue and data mappings, reserved before the QID is claimed.
+        // GPU-memory staging maps the doorbell only and opens the rest through HIP IPC.
         owner->mappings.reserve(3);
     } catch (const std::bad_alloc&) {
         return -ENOMEM;
@@ -182,6 +188,16 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
     if (int rc = detail::import_geometry(initial->remote, claim->target.endpoint, o.index, o.first_block,
                                          o.block_count))
         return fail(rc);
+    const bool hbm = claim->target.endpoint.buffer_kind == MFLASHKV_BUFFER_HBM;
+    if (hbm) {
+        // The owner allocated the queue on one GPU; only that GPU can open it.
+        hipUUID uuid{};
+        static_assert(sizeof(uuid.bytes) == sizeof(claim->ipc.gpu_uuid));
+        if (int rc = detail::hip_failure(hipDeviceGetUuid(&uuid, o.gpu)))
+            return fail(rc);
+        if (memcmp(uuid.bytes, claim->ipc.gpu_uuid, sizeof(uuid.bytes)))
+            return fail(-EXDEV);
+    }
     // A claim consumes the QID. Only the successful claim owns the current slot addresses.
     if (ioctl(r->target_fd, MFLASHKV_LOCAL_CLAIM, claim.get()))
         return fail(-errno);
@@ -197,14 +213,27 @@ int open_local_link(const LocalLinkOptions& o, IoLink* link) {
     uint8_t *doorbells = nullptr, *queues = nullptr, *pool = nullptr;
     if (int rc = detail::map_local(*r, MFLASHKV_LOCAL_DB_OFFSET, e.sqdb.bytes, hipHostRegisterIoMemory, &doorbells))
         return fail(rc);
-    if (int rc = detail::map_local(*r, MFLASHKV_LOCAL_QUEUE_OFFSET, sq_bytes + cq_bytes, 0, &queues))
-        return fail(rc);
-    if (int rc = detail::map_local(*r, MFLASHKV_LOCAL_DATA_OFFSET, pool_bytes, 0, &pool))
-        return fail(rc);
+    size_t cq_offset = sq_bytes;
+    if (hbm) {
+        hipIpcMemHandle_t handle;
+        static_assert(sizeof(handle) == sizeof(claim->ipc.ipc_handle));
+        memcpy(&handle, claim->ipc.ipc_handle, sizeof(handle));
+        if (int rc = detail::hip_failure(hipIpcOpenMemHandle(&r->hbm, handle, hipIpcMemLazyEnablePeerAccess)))
+            return fail(rc);
+        // The target's fixed layout: the SQ, the CQ after the largest SQ, then the slots.
+        queues = static_cast<uint8_t*>(r->hbm);
+        cq_offset = MFLASHKV_SQ_BYTES;
+        pool = queues + MFLASHKV_QUEUE_BYTES;
+    } else {
+        if (int rc = detail::map_local(*r, MFLASHKV_LOCAL_QUEUE_OFFSET, sq_bytes + cq_bytes, 0, &queues))
+            return fail(rc);
+        if (int rc = detail::map_local(*r, MFLASHKV_LOCAL_DATA_OFFSET, pool_bytes, 0, &pool))
+            return fail(rc);
+    }
     memory.sqdb = {reinterpret_cast<uintptr_t>(doorbells + e.sqdb.addr), 0, sizeof(uint32_t)};
     memory.cqdb = {reinterpret_cast<uintptr_t>(doorbells + e.cqdb.addr), 0, sizeof(uint32_t)};
     memory.sq = {reinterpret_cast<uintptr_t>(queues), 0, sq_bytes};
-    memory.cq = {reinterpret_cast<uintptr_t>(queues + sq_bytes), 0, cq_bytes};
+    memory.cq = {reinterpret_cast<uintptr_t>(queues + cq_offset), 0, cq_bytes};
     memory.data = {reinterpret_cast<uintptr_t>(pool), 0, pool_bytes};
     void* device = nullptr;
     if (int rc = detail::hip_failure(hipMalloc(&device, sizeof(DeviceLink))))
