@@ -41,6 +41,18 @@ static char *bdfs[MFLASHKV_MAX_TARGETS],*serials[MFLASHKV_MAX_TARGETS];
 static unsigned int nbdfs,nserials;
 module_param_array(bdfs,charp,&nbdfs,0400);
 module_param_array(serials,charp,&nserials,0400);
+#define KT_MAX_VENDORS 16
+static unsigned int vendor_ids[KT_MAX_VENDORS];
+static unsigned int nvendor_ids;
+module_param_array(vendor_ids,uint,&nvendor_ids,0400);
+MODULE_PARM_DESC(vendor_ids,"Optional NVMe PCI vendor filter (up to 16 IDs, all vendors allowed by default)");
+static bool vendor_allowed(unsigned short vendor)
+{
+    unsigned int i;
+    if(!nvendor_ids)return true;
+    for(i=0;i<nvendor_ids;i++)if(vendor_ids[i]==vendor)return true;
+    return false;
+}
 static bool hbm;
 module_param(hbm,bool,0400);
 #if defined(MFLASHKV_TARGET_VERBS) || defined(MFLASHKV_TARGET_URMA)
@@ -259,7 +271,8 @@ static int create_io_queues(struct kt_target *controller,struct kt_target *q)
 }
 static int nvme_start(struct kt_target *t,unsigned int index)
 {
-    unsigned int domain,bus,slot,fn,fmt,j;
+    struct pci_dev *pdev=NULL;
+    unsigned int fmt,j;
     struct nvme_command cmd={};
     struct nvme_id_ctrl *ctrl;
     struct nvme_id_ns *ns;
@@ -270,12 +283,11 @@ static int nvme_start(struct kt_target *t,unsigned int index)
     int ret;
     lockdep_assert_held(&target_lock);
     for(j=0;j<queue_count;j++)max_depth=max(max_depth,qid_depth(j));
-    if(strlen(bdfs[index])!=12 ||
-       sscanf(bdfs[index],"%x:%x:%x.%x",&domain,&bus,&slot,&fn)!=4 ||
-       domain>65535 || bus>255 || slot>31 || fn>7)return -EINVAL;
-    t->ssd=pci_get_domain_bus_and_slot(domain,bus,PCI_DEVFN(slot,fn));
+    for_each_pci_dev(pdev)
+        if(!strcasecmp(pci_name(pdev),bdfs[index]))break;
+    t->ssd=pdev;
     if(!t->ssd)return -ENODEV;
-    if(t->ssd->driver || (t->ssd->vendor!=0x1e3b && t->ssd->vendor!=0x144d && t->ssd->vendor!=PCI_VENDOR_ID_HUAWEI) ||
+    if(t->ssd->driver || !vendor_allowed(t->ssd->vendor) ||
        t->ssd->class!=PCI_CLASS_STORAGE_EXPRESS)return -EBUSY;
     ret=pci_enable_device_mem(t->ssd);if(ret)return ret;t->enabled=true;
     ret=pci_request_region(t->ssd,0,"mflashkv_target");if(ret)return ret;t->claimed=true;
@@ -637,13 +649,14 @@ static int target_open(struct inode *inode,struct file *file)
     enum target_lifecycle state=READ_ONCE(lifecycle);
     file->private_data=NULL;
     if(state==INITIALIZING)return -EAGAIN;
-    return state==DEAD?-ENODEV:0;
+    if(state==DEAD)return -ENODEV;
+    return nonseekable_open(inode,file);
 }
 static const struct file_operations target_fops={.owner=THIS_MODULE,.open=target_open,.release=target_release,
 #ifdef MFLASHKV_TARGET_LOCAL
     .mmap=local_mmap,
 #endif
-    .unlocked_ioctl=target_ioctl,.llseek=no_llseek};
+    .unlocked_ioctl=target_ioctl};
 static struct miscdevice target_misc={.minor=MISC_DYNAMIC_MINOR,.name="mflashkv_target",.fops=&target_fops,.mode=0600};
 static int __init target_init(void)
 {
@@ -660,6 +673,7 @@ static int __init target_init(void)
 #endif
     if(!queue_count || queue_count>MFLASHKV_QPS || nqueue_depths>queue_count)return -EINVAL;
     if(!nbdfs || nbdfs!=nserials)return -EINVAL;
+    for(i=0;i<nvendor_ids;i++)if(!vendor_ids[i] || vendor_ids[i]>0xfffe)return -EINVAL;
     if(!strcmp(arbitration,"wrr"))use_wrr=true;
     else if(strcmp(arbitration,"rr"))return -EINVAL;
     ret=mflashkv_qos_config(use_wrr,queue_priorities,nqueue_priorities,queue_count,
@@ -681,7 +695,7 @@ static int __init target_init(void)
         if(queue_depths[i] && !valid_depth(queue_depths[i]))return -EINVAL;
     for(i=0;i<nbdfs;i++) {
         if(!serials[i] || !*serials[i] || strlen(serials[i])>20)return -EINVAL;
-        for(j=0;j<i;j++)if(!strcmp(bdfs[i],bdfs[j]))return -EINVAL;
+        for(j=0;j<i;j++)if(!strcasecmp(bdfs[i],bdfs[j]))return -EINVAL;
     }
     mutex_lock(&target_lock);
     ret=misc_register(&target_misc);if(ret)goto unlock;

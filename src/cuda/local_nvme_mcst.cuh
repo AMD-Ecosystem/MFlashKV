@@ -8,7 +8,7 @@
 // - Uses a static shared control block instead of ~64 KiB dynamic LocalReadScratch.
 // - Copies staging pages directly through registers via cache-volatile loads
 //   (ld.global.cv) to bypass L1/L2 stale lines on reused staging slots.
-// - On HBM staging (q->mcst != 0), issues one reserved standard-range I/O opcode
+// - On HBM staging (q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM), issues one reserved standard-range I/O opcode
 //   (0x7F) from the HBM SQ after wave CQEs arrive so the SSD's 64 B SQE fetch
 //   from GPU BAR1 flushes all prior SSD->HBM data writes before workers read them.
 namespace mflashkv::cuda::detail {
@@ -218,7 +218,7 @@ __device__ inline bool local_mcst_fence(DeviceLink* q, const Lanes& lanes, uint6
 
 // Complete one submitted local NVMe wave on warp 0.
 // - Writes and non-MCST reads (mapped host DRAM staging) copy/complete as CQEs arrive.
-// - HBM reads with q->mcst != 0 drain all wave CQEs first (leaving successful slots
+// - HBM reads with q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM drain all wave CQEs first (leaving successful slots
 //   Pending), run one local_mcst_fence() to flush GPU BAR1 inbound writes, then dispatch
 //   all 16 warps once to copy successful pages and publish IoCode::Success.
 template <bool Pipelined>
@@ -226,7 +226,7 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
                                           const IoRequest* req, IoStatus* results, uint32_t* seen) {
     LocalReadControl& ctrl = local_read_scratch();
     const bool read = wave.op == Operation::Read;
-    const bool mcst_read = read && q->mcst != 0;
+    const bool mcst_read = read && q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM;
     const auto* cq = reinterpret_cast<const nvme::Completion*>(q->remote.memory.cq.addr);
     __shared__ uint64_t snapshot[kQueueDepth]; // Fused uses the status/CID half of each CQE.
     for (uint32_t i = lanes.rank; i < (wave.count + 31) / 32; i += lanes.size)

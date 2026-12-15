@@ -57,8 +57,6 @@ __device__ inline bool post_local(DeviceLink* q, const Lanes& lanes, Operation o
     return true;
 }
 
-// Hopper+ (sm_90+) uses TMA/mbarrier PTX and dynamic LocalReadScratch.
-// Pre-Hopper (< sm_90) uses the isolated path in local_nvme_mcst.cuh.
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 __device__ inline LocalReadScratch& local_read_scratch() {
     extern __shared__ LocalReadScratch scratch[];
@@ -94,7 +92,12 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
             uint64_t token;
             asm volatile("fence.proxy.async;\n\t"
                          "mbarrier.arrive.expect_tx.shared::cta.b64 %0, [%1], %2;\n\t"
+#if CUDART_VERSION >= 12070
+                         // The cluster form can require a device syscall on SM120.
+                         "cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes "
+#else
                          "cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes "
+#endif
                          "[%3], [%4], %2, [%1];"
                          : "=&l"(token) : "r"(barrier), "r"(kBlockBytes), "r"(page), "l"(slot_address(q, slot))
                          : "memory");
