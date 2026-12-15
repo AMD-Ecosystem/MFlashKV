@@ -10,7 +10,6 @@ struct LocalReadScratch {
     uint64_t barriers[kLocalReadWarps];
     uint32_t slots[32], count, completed;
     const IoRequest* requests;
-    IoStatus* pending; // Only set for the copy after the HBM ordering read.
 };
 
 __device__ constexpr bool pre_hopper() {
@@ -19,6 +18,10 @@ __device__ constexpr bool pre_hopper() {
 #else
     return false;
 #endif
+}
+
+__device__ inline bool needs_hbm_fence(const DeviceLink* q) {
+    return pre_hopper() && q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM;
 }
 
 __device__ inline uint8_t* slot_address(const DeviceLink* q, uint32_t slot) {
@@ -91,14 +94,12 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
     const unsigned warp = threadIdx.x / 32;
     const uint32_t page = __cvta_generic_to_shared(scratch.pages[warp]);
     const uint32_t barrier = __cvta_generic_to_shared(&scratch.barriers[warp]);
-    IoStatus* pending = pre_hopper() ? scratch.pending : nullptr;
-    const bool skip_completed = !Pipelined && !pending && scratch.completed != 0;
+    const bool indexed = Pipelined && !needs_hbm_fence(q);
+    const bool skip_completed = !Pipelined && scratch.completed != 0;
     for (unsigned i = warp; i < scratch.count; i += kLocalReadWarps) {
         if (skip_completed && (seen[i / 32] & (1u << (i % 32))))
             continue;
-        const uint32_t slot = Pipelined && !pending ? scratch.slots[i] : i;
-        if (pending && pending[slot].code != IoCode::Pending)
-            continue;
+        const uint32_t slot = indexed ? scratch.slots[i] : i;
         if constexpr (pre_hopper()) {
             const auto* src = slot_address(q, slot);
 #pragma unroll
@@ -129,8 +130,6 @@ __device__ inline void copy_slots(DeviceLink* q, const Lanes& lanes, LocalReadSc
         sync(lanes);
         copy_page(lanes, scratch.requests[slot].address, scratch.pages[warp]);
         sync(lanes);
-        if (pending && !lanes.rank)
-            pending[slot] = {IoCode::Success};
     }
 }
 
@@ -149,13 +148,11 @@ __device__ inline void local_read_worker(DeviceLink* q, LocalReadScratch& scratc
 template <bool Pipelined>
 __device__ inline void dispatch_slots(DeviceLink* q, const Lanes& lanes, LocalReadScratch& scratch,
                                       const IoRequest* req, unsigned count, const uint32_t* seen = nullptr,
-                                      unsigned completed = 0, IoStatus* pending = nullptr) {
+                                      unsigned completed = 0) {
     if (!lanes.rank) {
         scratch.count = count;
         scratch.completed = completed;
         scratch.requests = req;
-        if constexpr (pre_hopper())
-            scratch.pending = pending;
         q->statistics.data_reads += count - completed;
     }
     read_barrier<1>();
@@ -217,7 +214,7 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
                                           const IoRequest* req, IoStatus* results, uint32_t* seen) {
     LocalReadScratch& scratch = local_read_scratch();
     const bool read = wave.op == Operation::Read;
-    const bool deferred = pre_hopper() && read && q->remote.memory.buffer_kind == MFLASHKV_BUFFER_HBM;
+    const bool deferred = read && needs_hbm_fence(q);
     const bool fused = !Pipelined && read && !deferred;
     const auto* cq = reinterpret_cast<const nvme::Completion*>(q->remote.memory.cq.addr);
     __shared__ uint64_t snapshot[kQueueDepth]; // Fused uses the status/CID half of each CQE.
@@ -264,7 +261,10 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
             ok = fence_hbm_reads(q, wave, req, results);
         if (!bcast(lanes, ok))
             return WaveResult::TransportError;
-        dispatch_slots<Pipelined>(q, lanes, scratch, req, wave.count, seen, errors, results);
+        dispatch_slots<Pipelined>(q, lanes, scratch, req, wave.count);
+        for (uint32_t i = lanes.rank; i < wave.count; i += lanes.size)
+            if (!errors || results[i].code == IoCode::Pending)
+                results[i] = {IoCode::Success};
     }
     if (!lanes.rank) {
         nvme_doorbell(q->remote.memory.cqdb.addr, q->state.nvme.cq_head);

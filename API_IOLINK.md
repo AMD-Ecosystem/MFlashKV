@@ -69,7 +69,7 @@ Pair the two kernels in stream order, or use an event or graph edge across CUDA 
 | `Fused` (default) | Takes a CQ snapshot, copies the wave's staging slots, then checks the snapshot. Each retry copies only slots whose CIDs are still outstanding. | Posts CQ and payload reads in one NIC submission. Polling can reread pending pages and any pages between them. |
 | `Pipelined` | Copies individual slots as their successful CQEs arrive. | Fetches pages for successful NVMe commands in windows after reading the CQ. |
 
-On Ampere and Ada with local HBM staging, both policies wait for the wave's completions before copying. The SSD fetches one more command from GPU memory to order its earlier DMA writes. This command reads one LBA from a successful request into the spare staging slot. A failed synchronization read faults the link and leaves the affected requests with `TransportError`.
+On Ampere and Ada with local HBM staging, both policies wait for all CQEs in the wave. If any request succeeded, the SSD fetches one more command from GPU memory to order its earlier DMA writes. This command reads one LBA from a successful request into the spare staging slot. After it completes successfully, the GPU copies the entire wave, so even a failed request's destination may be overwritten. A failed synchronization read faults the link and leaves the affected requests with `TransportError`.
 
 The policy is selected at enqueue or capture time and applies to all waves on all links in that call. Writes read only the NVMe CQ during completion. Each wave's timeout starts when its NVMe commands are published. For the first wave, this includes the interval between submit and finish.
 
