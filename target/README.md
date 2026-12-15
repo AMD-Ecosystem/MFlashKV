@@ -8,8 +8,8 @@ The root README walks through target setup, endpoint exchange, block I/O and shu
 
 | Parameter | Behavior |
 |---|---|
-| `bdfs`, `serials` | Entries at the same index identify one controller. The module accepts up to eight NVMe PCI controllers whose vendor ID is in `vendor_ids` and uses namespace ID (NSID) 1. |
-| `vendor_ids` | Accepted PCI vendor IDs, up to 16. The defaults are `0x1e3b`, `0x144d`, Huawei `0x19e5` and Union Memory `0x1cc4`. A list given at load replaces the defaults, so include those IDs to keep them. Controllers from other vendors have not been validated with this module. |
+| `bdfs`, `serials` | Entries at the same index identify one controller. The module accepts up to eight PCIe NVMe controllers and uses namespace ID (NSID) 1. |
+| `vendor_ids` | Optional filter for all selected controllers. Omit it to allow any NVMe vendor, or supply up to 16 comma-separated PCI vendor IDs at module load. For example, `vendor_ids=0x144d,0x1cc4` allows only those two vendors. |
 | `queue_depth`, `queue_depths` | The default depth is 256. Use the per-QID list to override individual depths. `queue_count` selects 1–160 NVMe I/O queue pairs per controller (default 160). The controller must support that count and the maximum configured depth. |
 
 Each NVMe QID serves one initiator. The default verbs build supports local CUDA access and RoCE from CUDA, HIP or MUSA. `TRANSPORT=local` omits the verbs dependency. All builds use `target_ctl stop INDEX` after the initiators exit. Endpoint files contain access keys and must stay private.
