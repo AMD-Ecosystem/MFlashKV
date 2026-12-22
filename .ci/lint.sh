@@ -16,6 +16,8 @@ results=${CI_RESULTS:-$PWD/results.tsv}
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "$0")/lib.sh"
 subject_max=${LINT_SUBJECT_MAX:-72}
+# Not misspellings: hsa is the HSA runtime, as in <hsa/hsa_ext_amd.h>.
+words=hsa
 cd "$src" || exit 1
 
 if ! git fetch -q "https://github.com/$upstream.git" main; then
@@ -34,7 +36,7 @@ record "base" pass "$commits commit(s) on $upstream main at ${base:0:7}"
 spelling() {
     local file hits bad=0
     while IFS= read -r file; do
-        hits=$(git diff -U0 "$base" HEAD -- "$file" | grep '^+' | grep -v '^+++' | cut -c2- | codespell - 2>&1) || true
+        hits=$(git diff -U0 "$base" HEAD -- "$file" | grep '^+' | grep -v '^+++' | cut -c2- | codespell -L "$words" - 2>&1) || true
         [ -z "$hits" ] && continue
         echo "$file:"
         echo "$hits"
@@ -43,7 +45,7 @@ spelling() {
     [ "$bad" = 0 ]
 }
 commit_spelling() {
-    git log --format='%s%n%n%b' "$base..HEAD" | codespell -
+    git log --format='%s%n%n%b' "$base..HEAD" | codespell -L "$words" -
 }
 whitespace() { git diff --check "$base" HEAD; }
 signed_off() {

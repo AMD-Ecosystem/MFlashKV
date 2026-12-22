@@ -49,15 +49,18 @@ rocjitsu and rocm-ernic over vfio-user, and the store gets through only with:
 The storage fleet of `QEMU_MINIMAL_REF` does not pin those, so the workflow names them itself, in
 `QEMU_IMAGE`, `ROCJITSU_IMAGE` and `ERNIC_IMAGE`: the `20261209.gf1eefd7` build of
 batesste-ci-images, on GHCR. The three have to be images of one build (qemu-tool refuses a fleet
-whose three tags do not share a build stamp), by tag or by `tag@sha256:digest`. **If any of the
-three contains `PLACEHOLDER`, `gpu-nvme` and `gpu-rdma` are skipped** and the run's summary says
-so; that is how to switch them off. To try another set without committing it:
+whose three tags do not share a build stamp), by tag or by `tag@sha256:digest`. `SPDK_IMAGE`
+names the SPDK of the same build: the fleet's own SPDK was built against an older libvfio-user
+than that QEMU, and qemu-tool refuses a fleet whose QEMU and device servers differ in it. **If
+any of the four contains `PLACEHOLDER`, `gpu-nvme` and `gpu-rdma` are skipped** and the run's
+summary says so; that is how to switch them off. To try another set without committing it:
 
 ```sh
-gh workflow run ci.yml --ref CI_BRANCH -f qemu-image=... -f rocjitsu-image=... -f ernic-image=...
+gh workflow run ci.yml --ref CI_BRANCH -f qemu-image=... -f rocjitsu-image=... \
+  -f ernic-image=... -f spdk-image=...
 ```
 
-The jobs layer five elements on the `storage` flavor: the three image references,
+The jobs layer six elements on the `storage` flavor: the four image references,
 `vm-nvme-vram: false` (the client's NVMe is a plain QEMU device, reached through x-peer-mmio),
 and the `-global` above in `vm-qemu-args`.
 
@@ -127,8 +130,8 @@ workflow file.
 
 ## Pins
 
-`ROCM_XIO_REF`, `ROCM_XIO_GUEST_REF`, `QEMU_MINIMAL_REF`, `QEMU_IMAGE`, `ROCJITSU_IMAGE` and
-`ERNIC_IMAGE` in the workflow, the container digest, the linters by version (actionlint also by checksum), and the
+`ROCM_XIO_REF`, `ROCM_XIO_GUEST_REF`, `QEMU_MINIMAL_REF`, `QEMU_IMAGE`, `ROCJITSU_IMAGE`,
+`ERNIC_IMAGE` and `SPDK_IMAGE` in the workflow, the container digest, the linters by version (actionlint also by checksum), and the
 actions by commit. `.github/dependabot.yml` proposes updates of the actions, weekly, as pull
 requests into `main-ci`; Dependabot reads that file from the default branch only. The fleet's other images are the ones
 qemu-tool's `storage` flavor pins.

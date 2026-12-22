@@ -21,6 +21,9 @@ on:
       ernic-image:
         description: rocm-ernic image for the GPU jobs, in place of ERNIC_IMAGE
         type: string
+      spdk-image:
+        description: SPDK image for the GPU jobs, in place of SPDK_IMAGE
+        type: string
   pull_request:
     branches: [main-ci, main-amd]
     paths:
@@ -52,11 +55,14 @@ env:
   # The device servers the GPU jobs boot in place of the storage fleet's own:
   # a QEMU with vfio-user-pci.x-peer-mmio, and a rocjitsu and a rocm-ernic that
   # send a register store to another device's BAR as VFIO_USER_DMA_WRITE. One
-  # build, so the three tags share a stamp. If any of the three says
-  # PLACEHOLDER the GPU jobs are skipped; see .ci/README.md.
+  # build, so the three tags share a stamp. With them goes the SPDK of that
+  # build: the fleet's own was built against another libvfio-user than this
+  # QEMU, and qemu-tool does not render a fleet that mixes the two. If any of
+  # the four says PLACEHOLDER the GPU jobs are skipped; see .ci/README.md.
   QEMU_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
   ROCJITSU_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261209.gf1eefd7-rocjitsu.c1beef0
   ERNIC_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:20261209.gf1eefd7-ernic.2bf1d19-vfu.9d0916c
+  SPDK_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-spdk-libvfio-user:20261209.gf1eefd7-spdk.5e718ba
 
 defaults:
   run:
@@ -77,6 +83,7 @@ jobs:
       qemu-image: ${{ steps.images.outputs.qemu }}
       rocjitsu-image: ${{ steps.images.outputs.rocjitsu }}
       ernic-image: ${{ steps.images.outputs.ernic }}
+      spdk-image: ${{ steps.images.outputs.spdk }}
     steps:
       - name: Check out the CI
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -104,13 +111,15 @@ jobs:
           QEMU_INPUT: ${{ inputs.qemu-image }}
           ROCJITSU_INPUT: ${{ inputs.rocjitsu-image }}
           ERNIC_INPUT: ${{ inputs.ernic-image }}
+          SPDK_INPUT: ${{ inputs.spdk-image }}
         run: |
           set -euo pipefail
           qemu=${QEMU_INPUT:-$QEMU_IMAGE}
           rocjitsu=${ROCJITSU_INPUT:-$ROCJITSU_IMAGE}
           ernic=${ERNIC_INPUT:-$ERNIC_IMAGE}
+          spdk=${SPDK_INPUT:-$SPDK_IMAGE}
           gpu=true
-          for ref in "$qemu" "$rocjitsu" "$ernic"; do
+          for ref in "$qemu" "$rocjitsu" "$ernic" "$spdk"; do
             case $ref in
               *PLACEHOLDER*) gpu=false ;;
               *[!A-Za-z0-9._/:@-]*) echo "::error::not an image reference: $ref"; exit 1 ;;
@@ -121,6 +130,7 @@ jobs:
             echo "qemu=$qemu"
             echo "rocjitsu=$rocjitsu"
             echo "ernic=$ernic"
+            echo "spdk=$spdk"
           } >> "$GITHUB_OUTPUT"
           {
             echo
@@ -132,12 +142,13 @@ jobs:
               echo "| QEMU | \`$qemu\` |"
               echo "| rocjitsu | \`$rocjitsu\` |"
               echo "| rocm-ernic | \`$ernic\` |"
+              echo "| SPDK | \`$spdk\` |"
             else
-              echo "Skipped: QEMU_IMAGE, ROCJITSU_IMAGE or ERNIC_IMAGE is still a placeholder."
+              echo "Skipped: QEMU_IMAGE, ROCJITSU_IMAGE, ERNIC_IMAGE or SPDK_IMAGE is a placeholder."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$gpu" = false ]; then
-            echo "::notice title=GPU jobs skipped::QEMU_IMAGE, ROCJITSU_IMAGE or ERNIC_IMAGE is still a placeholder"
+            echo "::notice title=GPU jobs skipped::QEMU_IMAGE, ROCJITSU_IMAGE, ERNIC_IMAGE or SPDK_IMAGE is a placeholder"
           fi
 
   # The CI's own files: the scripts in .ci/ and the workflows.
@@ -500,7 +511,8 @@ jobs:
 
   # GPU kernels on the client guest's emulated gfx1250 drive that guest's QEMU
   # NVMe directly: write a block, read it back, run a short benchmark. Needs
-  # the device servers named by QEMU_IMAGE, ROCJITSU_IMAGE and ERNIC_IMAGE.
+  # the device servers named by QEMU_IMAGE, ROCJITSU_IMAGE, ERNIC_IMAGE and
+  # SPDK_IMAGE.
   gpu-nvme:
     name: gpu-nvme (${{ matrix.slug }})
     needs: refs
@@ -572,6 +584,7 @@ jobs:
             qemu-ref: ${{ needs.refs.outputs.qemu-image }}
             rocjitsu-ref: ${{ needs.refs.outputs.rocjitsu-image }}
             ernic-ref: ${{ needs.refs.outputs.ernic-image }}
+            spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
             vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
           gpu: required
@@ -694,6 +707,7 @@ jobs:
             qemu-ref: ${{ needs.refs.outputs.qemu-image }}
             rocjitsu-ref: ${{ needs.refs.outputs.rocjitsu-image }}
             ernic-ref: ${{ needs.refs.outputs.ernic-image }}
+            spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
             vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
           gpu: required
