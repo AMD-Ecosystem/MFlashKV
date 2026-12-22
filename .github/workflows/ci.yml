@@ -587,7 +587,10 @@ jobs:
             spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
             vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
-          gpu: required
+          # Not required, which wants a GPU in every guest: the server has
+          # none. A GPU that cannot be bound still fails the step, and
+          # guest-gpu.sh fails a client whose GPU is not bound.
+          gpu: 'true'
           wait-for: rdma
           wait-timeout: 900
           run-on: client
@@ -710,7 +713,10 @@ jobs:
             spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
             vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
-          gpu: required
+          # Not required, which wants a GPU in every guest: the server has
+          # none. A GPU that cannot be bound still fails the step, and
+          # guest-gpu.sh fails a client whose GPU is not bound.
+          gpu: 'true'
           wait-for: rdma
           wait-timeout: 900
           run-on: all
