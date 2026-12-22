@@ -3,7 +3,9 @@ name: CI
 # Builds and tests the branches named in .github/ci-refs.txt: upstream's main
 # and this repository's for-upstream/* branches. None of those branches holds
 # this file, so nothing runs when one is pushed: the runs are nightly, by hand,
-# and on a pull request that changes the CI. See .ci/README.md.
+# and on a pull request that changes the CI. The branch that holds the CI is
+# main-ci in sbates130272/MFlashKV and main-amd in AMD-Ecosystem/MFlashKV. See
+# .ci/README.md.
 
 on:
   schedule:
@@ -20,7 +22,7 @@ on:
         description: rocm-ernic image for the GPU jobs, in place of ERNIC_IMAGE
         type: string
   pull_request:
-    branches: [main-ci]
+    branches: [main-ci, main-amd]
     paths:
       - '.ci/**'
       - '.github/**'
@@ -34,19 +36,27 @@ concurrency:
 
 env:
   UPSTREAM: MiniMax-AI/MFlashKV
-  # The rocm-xio the HIP backend is built against: the merge of
-  # ROCm/rocm-xio#243, the first commit whose mlx5 provider the backend runs on.
-  ROCM_XIO_REF: 7c40284ff7e72d975ffc12ca11ef0c0f0465bca5
+  # The rocm-xio the build job builds the HIP backend against, and packs: main
+  # on 2026-12-22. The commit upstream's README names, 7c40284, cannot generate
+  # code for gfx1250 (LLVM cannot select s_waitcnt there).
+  ROCM_XIO_REF: df5517bda4885d6d14fcdca6fb9b1305c9c9880b
+  # The rocm-xio of the GPU jobs' guests, which .ci/patches/ is a patch of: the
+  # merge of ROCm/rocm-xio#243, the first commit whose mlx5 provider the
+  # backend runs on. See .ci/README.md for what moving it to ROCM_XIO_REF needs.
+  ROCM_XIO_GUEST_REF: 7c40284ff7e72d975ffc12ca11ef0c0f0465bca5
+  # What the build job builds the HIP backend for, and packs: MI200, MI300,
+  # MI350 and MI400.
+  HIP_ARCHS: gfx90a gfx942 gfx950 gfx1250
   # qemu-minimal v3.1.0, the first release with the storage fleet.
   QEMU_MINIMAL_REF: c1f776553045c5de6dd6317efdce37a311f7f923
   # The device servers the GPU jobs boot in place of the storage fleet's own:
   # a QEMU with vfio-user-pci.x-peer-mmio, and a rocjitsu and a rocm-ernic that
   # send a register store to another device's BAR as VFIO_USER_DMA_WRITE. One
-  # build, so the three tags share a stamp. While any of the three still says
+  # build, so the three tags share a stamp. If any of the three says
   # PLACEHOLDER the GPU jobs are skipped; see .ci/README.md.
-  QEMU_IMAGE: docker.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:PLACEHOLDER
-  ROCJITSU_IMAGE: docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:PLACEHOLDER
-  ERNIC_IMAGE: docker.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:PLACEHOLDER
+  QEMU_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-qemu-libvfio-user-peer-mmio:20261209.gf1eefd7-qemu.9ff9d82-vfu.9d0916c
+  ROCJITSU_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-rocjitsu:20261209.gf1eefd7-rocjitsu.c1beef0
+  ERNIC_IMAGE: ghcr.io/sbates130272/batesste-ci-images-ubuntu-rocm-ernic:20261209.gf1eefd7-ernic.2bf1d19-vfu.9d0916c
 
 defaults:
   run:
@@ -240,7 +250,8 @@ jobs:
           retention-days: 7
 
   # The SSD target against Ubuntu's kernel headers and, where the branch has
-  # it, the HIP backend against rocm-xio. No GPU and no NIC.
+  # it, the HIP backend for each of HIP_ARCHS, each build that passes packed
+  # as a tarball. No GPU and no NIC.
   build:
     name: build (${{ matrix.slug }})
     needs: refs
@@ -277,6 +288,8 @@ jobs:
         env:
           CI_WORK: ${{ github.workspace }}/out/work
           CI_RESULTS: ${{ github.workspace }}/out/results.tsv
+          CI_ARTIFACTS: ${{ github.workspace }}/out/packages
+          CI_SOURCE: ${{ matrix.repository }} ${{ matrix.ref }} ${{ matrix.sha }}
         run: |
           mkdir -p out
           bash ci/.ci/build.sh src
@@ -286,7 +299,19 @@ jobs:
         env:
           REF: ${{ matrix.ref }}
           SHA: ${{ matrix.sha }}
-        run: bash ci/.ci/summary.sh "Build of $REF at $SHA" out/results.tsv >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          {
+            bash ci/.ci/summary.sh "Build of $REF at $SHA" out/results.tsv
+            if [ -s out/packages/SHA256SUMS ]; then
+              echo
+              echo "### Packages"
+              echo
+              echo '```'
+              cat out/packages/SHA256SUMS
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the logs
         if: ${{ always() }}
@@ -298,6 +323,16 @@ jobs:
             out/work/*.log
           if-no-files-found: ignore
           retention-days: 7
+
+      # One tarball for each build of the HIP backend that passed.
+      - name: Upload the packages
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages-${{ matrix.slug }}
+          path: out/packages
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The SSD target in a guest of qemu-tool's storage fleet, on the fleet's
   # kernel, with an emulated RDMA NIC and QEMU's NVMe: load, export a queue
@@ -544,7 +579,7 @@ jobs:
           wait-timeout: 900
           run-on: client
           env: |
-            ROCM_XIO_REF=${{ env.ROCM_XIO_REF }}
+            ROCM_XIO_REF=${{ env.ROCM_XIO_GUEST_REF }}
           copy: |
             ci/.ci:ci
             src:src
@@ -666,7 +701,7 @@ jobs:
           wait-timeout: 900
           run-on: all
           env: |
-            ROCM_XIO_REF=${{ env.ROCM_XIO_REF }}
+            ROCM_XIO_REF=${{ env.ROCM_XIO_GUEST_REF }}
           copy: |
             ci/.ci:ci
             src:src
