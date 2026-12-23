@@ -190,7 +190,7 @@ run_nvme() {
     step "direct write" "a GPU kernel writes block 901" nvme_write || { sudo dmesg | tail -n 30; return 1; }
     step "direct read" "a GPU kernel reads block 901" nvme_read || return 1
     step "direct read-back" "what was read is what was written" nvme_compare
-    step "direct bench" "$links link(s), batch 64, 20 rounds, depth 256, no faults" nvme_bench
+    advisory_step "direct bench" "$links link(s), batch 64, 20 rounds, depth 256, no faults" nvme_bench
     trap - EXIT
     step "native driver" "the target unloads and nvme gets $bdf back" handed_back
 }

@@ -6,6 +6,10 @@
 # and the device is usually lost. Runs on the host of the fleet.
 #
 # usage: collisions.sh RESULTS_FILE
+#
+# With COLLISIONS_ADVISORY=1 a collision is a warning and the exit status is
+# 0: for a job whose heavy step is advisory too, so that the collision that
+# ended it does not fail the job. A step that failed for it is in the results.
 set -uo pipefail
 
 results=${1:?usage: collisions.sh RESULTS_FILE}
@@ -20,6 +24,11 @@ done
 if [ "$total" = 0 ]; then
     printf 'vfio-user collisions\tpass\tnone logged by the GPU or NIC servers\n' >> "$results"
 else
+    if [ "${COLLISIONS_ADVISORY:-0}" = 1 ]; then
+        printf 'vfio-user collisions\twarn\t%s line(s):%s\n' "$total" "${detail%;}" >> "$results"
+        echo "::warning title=vfio-user collisions::$total line(s):${detail%;}"
+        exit 0
+    fi
     printf 'vfio-user collisions\tfail\t%s line(s):%s\n' "$total" "${detail%;}" >> "$results"
     exit 1
 fi

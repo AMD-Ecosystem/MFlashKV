@@ -81,19 +81,30 @@ Things the guest side works around, all in `.ci/guest-gpu.sh`:
   provider alone, and the examples run against rocm-xio's own build of rdma-core, whose ionic
   provider has the direct-verbs entry points.
 
-**One link at a time.** QEMU's vfio-user client has no second socket for server-to-client
-commands (nutanix/libvfio-user#279), so a doorbell store and a command from QEMU can cross on
-the one socket, which ends the GPU's session. Two GPU kernels ringing doorbells concurrently
-lose it within seconds. One was reliable on the machine the jobs were written on and is not on
-a hosted runner: `gpu-nvme` writes its block there and loses the session on the first doorbell
-of the next program, the read, in every run so far. It did so with x-peer-mmio alone, with
-rocm-xio's settings above, and with a wait for the GPU to go idle between the two programs,
-which has been taken out again. The same job passes in a local guest of the same fleet and
-images (qemu-tool 4.0.0, 8 vCPUs, a 32-core host), so the images and settings are not the cause;
-the race is a matter of timing. `gpu-rdma` passes on a hosted runner. Until that is understood, expect
-`gpu-nvme` to fail on a hosted runner at its `direct read` step. The benchmark runs one link
-(`BENCH_LINKS`), and each GPU job ends with `.ci/collisions.sh`, which fails the job if the GPU
-or NIC servers logged the signs of a collision.
+**One link at a time, and the benchmark is advisory.** QEMU's vfio-user client has no second
+socket for server-to-client commands (nutanix/libvfio-user#279, and QEMU has no twin-socket
+client at all), so a doorbell store and a command from QEMU can cross on the one socket, which
+ends the GPU's session. Two GPU kernels ringing doorbells concurrently lose it within seconds.
+How often one does depends on the host's CPUs and on how many doorbells the program rings:
+
+- `direct write`, `direct read` and the read-back, a few doorbells each, pass on a hosted runner
+  and are required.
+- `direct bench` (batch 64, depth 256) does not on a hosted runner, and did not on a local
+  stack of the same fleet and images once its containers were confined to four cores
+  (`docker update --cpuset-cpus 0-3`): four runs of four failed, each with one `refused a 4-byte
+  store ... Protocol error` in rocjitsu's log, where on eight cores it passes. It is an advisory
+  step (`advisory_step` in `lib.sh`): a failure is recorded as `warn`, annotated, and does not
+  fail the job. `.ci/collisions.sh` runs with `COLLISIONS_ADVISORY=1` in this job for the same
+  reason; `gpu-rdma` keeps it strict.
+- Where the NVMe queues and data live does not change it. On the same confined stack,
+  `hip-local`'s `local_latency` with DRAM or HBM staging passed with sliding reads (a few doorbells
+  for 20,000 reads) and failed in all twelve runs of its wave and write engines, which ring
+  more.
+
+rocm-xio's VM jobs work around the same fault the same way: they leave the multi-queue tests
+out, and run the tests in which a GPU rings the NIC as an advisory pass. The images and QEMU
+settings are the same as theirs. The fix is in QEMU, a twin-socket client. The benchmark runs
+one link (`BENCH_LINKS`), and each GPU job ends with `.ci/collisions.sh`.
 
 A GPU program whose session is lost blocks in a call that neither SIGTERM nor SIGKILL ends.
 `guest-gpu.sh` runs each under a timeout that sends both, and leaves behind a program that

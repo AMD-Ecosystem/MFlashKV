@@ -28,3 +28,25 @@ step() {
         return 1
     fi
 }
+
+# advisory_step NAME DETAIL COMMAND...: as step, but a failure is a warning:
+# it is recorded as "warn", annotated, and does not fail the script. For a
+# step that a vfio-user collision (nutanix/libvfio-user#279) can end, which is
+# a matter of the emulation's timing and not of what the step tests.
+advisory_step() {
+    local name=$1 detail=$2 log
+    shift 2
+    log="$work/${name//[^A-Za-z0-9._-]/_}.log"
+    echo "::group::$name"
+    if "$@" > "$log" 2>&1; then
+        tail -n 5 "$log"
+        echo "::endgroup::"
+        record "$name" pass "$detail"
+    else
+        tail -n 60 "$log"
+        echo "::endgroup::"
+        echo "::warning title=$name::advisory step failed; see $(basename "$log")"
+        record "$name" warn "$detail; see $(basename "$log")"
+        return 0
+    fi
+}

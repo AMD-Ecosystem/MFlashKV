@@ -614,6 +614,10 @@ jobs:
 
       - name: Look for vfio-user collisions
         if: ${{ always() && steps.fleet.outcome != 'skipped' }}
+        env:
+          # The benchmark is advisory (see .ci/README.md), and the collision
+          # that ends it is logged by the servers.
+          COLLISIONS_ADVISORY: '1'
         run: bash ci/.ci/collisions.sh out/collisions.tsv
 
       - name: Summarise
