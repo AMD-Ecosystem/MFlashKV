@@ -50,8 +50,6 @@ env:
   # What the build job builds the HIP backend for, and packs: MI200, MI300,
   # MI350 and MI400.
   HIP_ARCHS: gfx90a gfx942 gfx950 gfx1250
-  # qemu-minimal v3.1.0, the first release with the storage fleet.
-  QEMU_MINIMAL_REF: c1f776553045c5de6dd6317efdce37a311f7f923
   # The device servers the GPU jobs boot in place of the storage fleet's own:
   # a QEMU with vfio-user-pci.x-peer-mmio, and a rocjitsu and a rocm-ernic that
   # send a register store to another device's BAR as VFIO_USER_DMA_WRITE. One
@@ -410,10 +408,9 @@ jobs:
         if: ${{ steps.gate.outputs.run == 'true' }}
         id: fleet
         timeout-minutes: 45
-        uses: sbates130272/qemu-tool-action@4c7e1526645350846c299197082643eba4cde2a7 # v2.4.0
+        uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
         with:
           flavor: storage
-          qemu-tool-ref: ${{ env.QEMU_MINIMAL_REF }}
           stack-name: mflashkv
           gpu: optional
           wait-for: rdma
@@ -456,7 +453,7 @@ jobs:
   # runs; it says whether the fleet the other jobs stand on works on this
   # runner. Its failure does not fail the run: the tests build ROCm/hipObject's
   # develop at a commit qemu-minimal pins and refuse any other, so they go red
-  # whenever that branch moves, until QEMU_MINIMAL_REF names a release with
+  # whenever that branch moves, until the qemu-tool the action installs has
   # the new pin.
   fleet:
     name: fleet (qemu-tool's tests)
@@ -481,10 +478,9 @@ jobs:
 
       - name: Boot the storage fleet
         timeout-minutes: 45
-        uses: sbates130272/qemu-tool-action@4c7e1526645350846c299197082643eba4cde2a7 # v2.4.0
+        uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
         with:
           flavor: storage
-          qemu-tool-ref: ${{ env.QEMU_MINIMAL_REF }}
           stack-name: mflashkv
           gpu: optional
           wait-for: rdma
@@ -493,7 +489,7 @@ jobs:
       - name: Run qemu-tool's tests of it
         id: test
         timeout-minutes: 40
-        uses: sbates130272/qemu-tool-action@4c7e1526645350846c299197082643eba4cde2a7 # v2.4.0
+        uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
         with:
           operation: test
           stack-name: mflashkv
@@ -573,10 +569,9 @@ jobs:
         if: ${{ steps.gate.outputs.run == 'true' }}
         id: fleet
         timeout-minutes: 100
-        uses: sbates130272/qemu-tool-action@4c7e1526645350846c299197082643eba4cde2a7 # v2.4.0
+        uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
         with:
           flavor: storage
-          qemu-tool-ref: ${{ env.QEMU_MINIMAL_REF }}
           stack-name: mflashkv
           # The client's NVMe is left a plain QEMU device: a GPU reaches its
           # registers through x-peer-mmio, not through a mapping of GPU memory.
@@ -707,10 +702,9 @@ jobs:
         if: ${{ steps.gate.outputs.run == 'true' }}
         id: fleet
         timeout-minutes: 100
-        uses: sbates130272/qemu-tool-action@4c7e1526645350846c299197082643eba4cde2a7 # v2.4.0
+        uses: sbates130272/qemu-tool-action@958cefee54a90b245402c94fef6266def40ef807 # v2.5.0
         with:
           flavor: storage
-          qemu-tool-ref: ${{ env.QEMU_MINIMAL_REF }}
           stack-name: mflashkv
           # The client's NVMe is left a plain QEMU device: a GPU reaches its
           # registers through x-peer-mmio, not through a mapping of GPU memory.

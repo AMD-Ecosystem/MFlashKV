@@ -46,7 +46,7 @@ rocjitsu and rocm-ernic over vfio-user, and the store gets through only with:
   `users/stebates/rocjitsu-peer-register-store`, `ROCm/rocm-ernic` branch
   `users/stebates/dma-register-store-by-message`).
 
-The storage fleet of `QEMU_MINIMAL_REF` does not pin those, so the workflow names them itself, in
+The storage fleet of qemu-tool 4 (the action's default) does not pin those, so the workflow names them itself, in
 `QEMU_IMAGE`, `ROCJITSU_IMAGE` and `ERNIC_IMAGE`: the `20261209.gf1eefd7` build of
 batesste-ci-images, on GHCR. The three have to be images of one build (qemu-tool refuses a fleet
 whose three tags do not share a build stamp), by tag or by `tag@sha256:digest`. `SPDK_IMAGE`
@@ -88,7 +88,9 @@ lose it within seconds. One was reliable on the machine the jobs were written on
 a hosted runner: `gpu-nvme` writes its block there and loses the session on the first doorbell
 of the next program, the read, in every run so far. It did so with x-peer-mmio alone, with
 rocm-xio's settings above, and with a wait for the GPU to go idle between the two programs,
-which has been taken out again. `gpu-rdma` passes there. Until that is understood, expect
+which has been taken out again. The same job passes in a local guest of the same fleet and
+images (qemu-tool 4.0.0, 8 vCPUs, a 32-core host), so the images and settings are not the cause;
+the race is a matter of timing. `gpu-rdma` passes on a hosted runner. Until that is understood, expect
 `gpu-nvme` to fail on a hosted runner at its `direct read` step. The benchmark runs one link
 (`BENCH_LINKS`), and each GPU job ends with `.ci/collisions.sh`, which fails the job if the GPU
 or NIC servers logged the signs of a collision.
@@ -144,7 +146,7 @@ workflow file.
 
 ## Pins
 
-`ROCM_XIO_REF`, `ROCM_XIO_GUEST_REF`, `QEMU_MINIMAL_REF`, `QEMU_IMAGE`, `ROCJITSU_IMAGE`,
+`ROCM_XIO_REF`, `ROCM_XIO_GUEST_REF`, `QEMU_IMAGE`, `ROCJITSU_IMAGE`,
 `ERNIC_IMAGE` and `SPDK_IMAGE` in the workflow, the container digest, the linters by version (actionlint also by checksum), and the
 actions by commit. `.github/dependabot.yml` proposes updates of the actions, weekly, as pull
 requests into `main-ci`; Dependabot reads that file from the default branch only. The fleet's other images are the ones
