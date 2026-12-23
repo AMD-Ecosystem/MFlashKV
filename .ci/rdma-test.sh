@@ -37,7 +37,7 @@ rdma_op() {
     C "sudo rm -rf ~/$run; mkdir -p ~/$run && cat > ~/$run/target.bin && mkfifo ~/$run/in" < "$t/target.bin" || return 1
     C ". ~/out/env.sh
        (setsid sh -c \"sleep 1800 > \$HOME/$run/in\" > /dev/null 2>&1 < /dev/null &)
-       (setsid sh -c \"sudo env LD_LIBRARY_PATH=\$GPU_LDPATH HSA_DISABLE_GFX12_STRICT=0 timeout 900 \
+       (setsid sh -c \"sudo env LD_LIBRARY_PATH=\$GPU_LDPATH HSA_DISABLE_GFX12_STRICT=0 timeout --kill-after=30 900 \
            \$HIP_BIN/$op \$HOME/$run 0 \$HCA $block $input < \$HOME/$run/in > \$HOME/$run/log 2>&1
            echo \\\$? > \$HOME/$run/rc\" > /dev/null 2>&1 < /dev/null &)
        for i in \$(seq 600); do

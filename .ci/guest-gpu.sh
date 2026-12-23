@@ -80,8 +80,13 @@ gpu_ldpath() {
     [ -d "$rdma_core" ] && printf '%s:' "$rdma_core"
     printf '/opt/rocm/lib'
 }
+# gpu SECONDS COMMAND...: a GPU program can block in a KFD or HSA call that
+# SIGTERM does not end, so the timeout follows it with SIGKILL.
 gpu() {
-    sudo env LD_LIBRARY_PATH="$(gpu_ldpath)" HSA_DISABLE_GFX12_STRICT=0 "$@"
+    local seconds=$1
+    shift
+    sudo env LD_LIBRARY_PATH="$(gpu_ldpath)" HSA_DISABLE_GFX12_STRICT=0 \
+        timeout --kill-after=30 "$seconds" "$@"
 }
 gpu_present() {
     ls /dev/dri/renderD* > /dev/null 2>&1 && lsmod | grep -q '^amdgpu'
@@ -131,15 +136,15 @@ nvme_load() {
             vendors="$qemu_vendor" queue_count=4 queue_depth=256 &&
         test -c /dev/mflashkv_target
 }
-nvme_write() { gpu timeout 300 "$work/hip-bin/direct_write" 0 /dev/mflashkv_target 901 "$work/block.bin"; }
+nvme_write() { gpu 300 "$work/hip-bin/direct_write" 0 /dev/mflashkv_target 901 "$work/block.bin"; }
 nvme_read() {
     sudo rm -f "$work/readback.bin"
-    gpu timeout 300 "$work/hip-bin/direct_read" 0 /dev/mflashkv_target 901 "$work/readback.bin"
+    gpu 300 "$work/hip-bin/direct_read" 0 /dev/mflashkv_target 901 "$work/readback.bin"
 }
 nvme_compare() { sudo cmp "$work/block.bin" "$work/readback.bin"; }
 nvme_bench() {
     local log=$work/bench.out
-    gpu timeout 600 "$work/hip-bin/direct_bench" 0 /dev/mflashkv_target 64 20 256 "$links" > "$log" 2>&1
+    gpu 600 "$work/hip-bin/direct_bench" 0 /dev/mflashkv_target 64 20 256 "$links" > "$log" 2>&1
     local rc=$?
     cat "$log"
     [ "$rc" = 0 ] && [ "$(grep -c 'fault 0' "$log")" = "$links" ]

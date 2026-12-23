@@ -580,13 +580,15 @@ jobs:
           stack-name: mflashkv
           # The client's NVMe is left a plain QEMU device: a GPU reaches its
           # registers through x-peer-mmio, not through a mapping of GPU memory.
+          # The other QEMU settings are those rocm-xio's VM tests run GPU-rung
+          # NVMe doorbells with; see .ci/README.md.
           fleet: |
             qemu-ref: ${{ needs.refs.outputs.qemu-image }}
             rocjitsu-ref: ${{ needs.refs.outputs.rocjitsu-image }}
             ernic-ref: ${{ needs.refs.outputs.ernic-image }}
             spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
-            vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
+            vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on -global vfio-user-pci.x-no-posted-writes=on -global nvme.dbcs=off -global nvme.ioeventfd=off
           # Not required, which wants a GPU in every guest: the server has
           # none. A GPU that cannot be bound still fails the step, and
           # guest-gpu.sh fails a client whose GPU is not bound.
@@ -712,13 +714,15 @@ jobs:
           stack-name: mflashkv
           # The client's NVMe is left a plain QEMU device: a GPU reaches its
           # registers through x-peer-mmio, not through a mapping of GPU memory.
+          # The other QEMU settings are those rocm-xio's VM tests run GPU-rung
+          # NVMe doorbells with; see .ci/README.md.
           fleet: |
             qemu-ref: ${{ needs.refs.outputs.qemu-image }}
             rocjitsu-ref: ${{ needs.refs.outputs.rocjitsu-image }}
             ernic-ref: ${{ needs.refs.outputs.ernic-image }}
             spdk-image: ${{ needs.refs.outputs.spdk-image }}
             vm-nvme-vram: false
-            vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on
+            vm-qemu-args: -global vfio-user-pci.x-peer-mmio=on -global vfio-user-pci.x-no-posted-writes=on -global nvme.dbcs=off -global nvme.ioeventfd=off
           # Not required, which wants a GPU in every guest: the server has
           # none. A GPU that cannot be bound still fails the step, and
           # guest-gpu.sh fails a client whose GPU is not bound.

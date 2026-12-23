@@ -62,7 +62,11 @@ gh workflow run ci.yml --ref CI_BRANCH -f qemu-image=... -f rocjitsu-image=... \
 
 The jobs layer six elements on the `storage` flavor: the four image references,
 `vm-nvme-vram: false` (the client's NVMe is a plain QEMU device, reached through x-peer-mmio),
-and the `-global` above in `vm-qemu-args`.
+and `vm-qemu-args`, which holds the `-global` above and three more, the settings
+[rocm-xio's VM tests](https://github.com/ROCm/rocm-xio/blob/main/scripts/test/qemu-tool-peer-mmio.xml)
+run GPU-rung NVMe doorbells with: `vfio-user-pci.x-no-posted-writes=on` (QEMU waits for a
+server's reply to a region write and does not post it), `nvme.dbcs=off` and
+`nvme.ioeventfd=off` (the drive takes its doorbells from BAR0 alone).
 
 Things the guest side works around, all in `.ci/guest-gpu.sh`:
 
@@ -80,9 +84,16 @@ Things the guest side works around, all in `.ci/guest-gpu.sh`:
 **One link at a time.** QEMU's vfio-user client has no second socket for server-to-client
 commands (nutanix/libvfio-user#279), so a doorbell store and a command from QEMU can cross on
 the one socket, which ends the GPU's session. Two GPU kernels ringing doorbells concurrently
-lose it within seconds; one is reliable. The benchmark therefore runs one link (`BENCH_LINKS`),
-and each GPU job ends with `.ci/collisions.sh`, which fails the job if the GPU or NIC servers
-logged the signs of a collision.
+lose it within seconds. One was reliable on the machine the jobs were written on and was not
+on a hosted runner: with x-peer-mmio alone, the first run of `gpu-nvme` there lost the session
+on its second GPU program, hence `x-no-posted-writes` above. The benchmark runs one link
+(`BENCH_LINKS`), and each GPU job ends with `.ci/collisions.sh`, which fails the job if the GPU
+or NIC servers logged the signs of a collision.
+
+A GPU program whose session is lost can block in a call that SIGTERM does not end.
+`guest-gpu.sh` runs each under a timeout that follows it with SIGKILL, and the workflow stops
+the script itself after 45 minutes, so that such a run still leaves its logs and the guest's
+`dmesg`.
 
 ## Packages
 
