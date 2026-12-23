@@ -80,17 +80,6 @@ gpu_ldpath() {
     [ -d "$rdma_core" ] && printf '%s:' "$rdma_core"
     printf '/opt/rocm/lib'
 }
-# The KFD process of a GPU program outlives it by a moment. Until it has gone
-# the driver may still be at work on the GPU, and a doorbell store of the next
-# program that crosses that work on the GPU's one vfio-user socket loses the
-# GPU; see .ci/README.md. Waits for no KFD process, then a little longer.
-gpu_idle() {
-    for _ in $(seq 60); do
-        [ -z "$(ls /sys/class/kfd/kfd/proc 2> /dev/null)" ] && break
-        sleep 0.5
-    done
-    sleep "${GPU_SETTLE:-5}"
-}
 # gpu SECONDS COMMAND...: a GPU program whose GPU is lost blocks in a call
 # that neither SIGTERM nor SIGKILL ends. The timeout sends both, and a program
 # that outlives them is left behind, so that the step fails and the script
@@ -98,7 +87,6 @@ gpu_idle() {
 gpu() {
     local seconds=$1 pid
     shift
-    gpu_idle
     sudo env LD_LIBRARY_PATH="$(gpu_ldpath)" HSA_DISABLE_GFX12_STRICT=0 \
         timeout --kill-after=30 "$seconds" "$@" &
     pid=$!
