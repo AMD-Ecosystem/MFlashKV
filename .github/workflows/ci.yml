@@ -603,8 +603,14 @@ jobs:
             mkdir -p "$HOME/out/logs"
             export CI_WORK=$HOME/ci-work CI_RESULTS=$HOME/out/results.tsv
             rc=0
-            bash "$HOME/ci/guest-gpu.sh" nvme "$HOME/src" || rc=$?
+            # guest-gpu.sh bounds each GPU program. This bounds the script,
+            # so that a program nothing can end still leaves its logs.
+            timeout --kill-after=60 45m bash "$HOME/ci/guest-gpu.sh" nvme "$HOME/src" || rc=$?
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+              printf 'guest-gpu.sh\tfail\tstopped: still running after 45 minutes\n' >> "$CI_RESULTS"
+            fi
             cp "$CI_WORK"/*.log "$HOME/out/logs/" 2> /dev/null || true
+            sudo dmesg > "$HOME/out/logs/dmesg.txt" 2>&1 || true
             exit "$rc"
           fetch: |
             out:${{ github.workspace }}/guest-out
@@ -729,8 +735,12 @@ jobs:
             mkdir -p "$HOME/out/logs"
             export CI_WORK=$HOME/ci-work CI_RESULTS=$HOME/out/results.tsv
             rc=0
-            bash "$HOME/ci/guest-gpu.sh" "rdma-$QT_VM_ROLE" "$HOME/src" || rc=$?
+            timeout --kill-after=60 45m bash "$HOME/ci/guest-gpu.sh" "rdma-$QT_VM_ROLE" "$HOME/src" || rc=$?
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+              printf 'guest-gpu.sh\tfail\tstopped: still running after 45 minutes\n' >> "$CI_RESULTS"
+            fi
             cp "$CI_WORK"/*.log "$HOME/out/logs/" 2> /dev/null || true
+            sudo dmesg > "$HOME/out/logs/dmesg.txt" 2>&1 || true
             exit "$rc"
           fetch: |
             out:${{ github.workspace }}/guest-out
