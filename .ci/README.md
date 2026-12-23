@@ -85,15 +85,20 @@ Things the guest side works around, all in `.ci/guest-gpu.sh`:
 commands (nutanix/libvfio-user#279), so a doorbell store and a command from QEMU can cross on
 the one socket, which ends the GPU's session. Two GPU kernels ringing doorbells concurrently
 lose it within seconds. One was reliable on the machine the jobs were written on and was not
-on a hosted runner: with x-peer-mmio alone, the first run of `gpu-nvme` there lost the session
-on its second GPU program, hence `x-no-posted-writes` above. The benchmark runs one link
-(`BENCH_LINKS`), and each GPU job ends with `.ci/collisions.sh`, which fails the job if the GPU
-or NIC servers logged the signs of a collision.
+on a hosted runner: `gpu-nvme` wrote its block there and lost the session on the first doorbell
+of the next program, the read, which started within a second of the write ending. It did so
+with x-peer-mmio alone and with rocm-xio's settings above. `gpu-rdma`, whose GPU programs are
+seconds apart, did not. `guest-gpu.sh` therefore waits, before each GPU program, until no KFD
+process is left from the one before and then `GPU_SETTLE` seconds more, on the reading that the
+driver's teardown of one program is what the next one's doorbell crosses. That reading is not
+proven. The benchmark runs one link (`BENCH_LINKS`), and each GPU job ends with
+`.ci/collisions.sh`, which fails the job if the GPU or NIC servers logged the signs of a
+collision.
 
-A GPU program whose session is lost can block in a call that SIGTERM does not end.
-`guest-gpu.sh` runs each under a timeout that follows it with SIGKILL, and the workflow stops
-the script itself after 45 minutes, so that such a run still leaves its logs and the guest's
-`dmesg`.
+A GPU program whose session is lost blocks in a call that neither SIGTERM nor SIGKILL ends.
+`guest-gpu.sh` runs each under a timeout that sends both, and leaves behind a program that
+outlives them, failing its step. The workflow also stops the script itself after 45 minutes
+and saves the guest's `dmesg` with the logs.
 
 ## Packages
 
